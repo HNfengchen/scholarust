@@ -1,0 +1,20 @@
+{
+  "name": "结构化文件",
+  "version": "0.3.0",
+  "description": "导入 JSON/JSONL/TOML/XML 并格式化查看：按层级缩进展示字段，长行自动换行且换行首字对齐当前缩进；括号/标签按嵌套深度配对配色，键名随层级着色，值按类型着色，适用于任意内容",
+  "entry": "structured_files.wasm",
+  "enabled": true,
+  "apiVersion": 4,
+  "kind": "parser",
+  "permissions": { "docRead": false, "storage": false, "http": [] },
+  "contributes": {
+    "panels": [],
+    "parsers": [
+      {
+        "id": "structured",
+        "label": "结构化文件",
+        "extensions": ["json", "jsonl", "toml", "xml"]
+      }
+    ]
+  }
+}

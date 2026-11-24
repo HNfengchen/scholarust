@@ -28,7 +28,9 @@ export function pluginPanelDescriptors(plugins: PluginInfo[]): PluginPanelDescri
   return plugins
     .filter((plugin) => plugin.enabled)
     .flatMap((plugin) =>
-      plugin.contributes.panels.map((panel) => {
+      plugin.contributes.panels
+        .filter((panel) => !panel.attachTo)
+        .map((panel) => {
         const render: ComponentType<PanelContext> = () =>
           createElement(PluginPanelView, { panel, pluginName: plugin.name });
         return {

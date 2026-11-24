@@ -1,0 +1,38 @@
+{
+  "name": "文本翻译",
+  "version": "0.1.0",
+  "description": "在翻译面板「划词翻译」旁挂载「文本翻译」标签：文本框输入原文，调用当前翻译服务（含术语中间层）翻译",
+  "entry": "text_translate.wasm",
+  "enabled": true,
+  "apiVersion": 4,
+  "kind": "panel",
+  "permissions": { "docRead": false, "storage": false, "http": [] },
+  "contributes": {
+    "panels": [
+      {
+        "id": "text-translate",
+        "title": "文本翻译",
+        "icon": "sparkle",
+        "attachTo": "translate",
+        "sections": [
+          {
+            "type": "form",
+            "id": "translate",
+            "behavior": "translate",
+            "submitLabel": "翻译",
+            "fields": [
+              {
+                "id": "text",
+                "label": "原文",
+                "kind": "textarea",
+                "placeholder": "输入要翻译的文本",
+                "required": true
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "parsers": []
+  }
+}

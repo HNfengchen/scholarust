@@ -15,7 +15,27 @@ export type BlockKind =
   | "caption"
   | "figure"
   | "reference"
-  | "meta";
+  | "meta"
+  | "line";
+
+export type SpanKind =
+  | "bracket"
+  | "key"
+  | "string"
+  | "number"
+  | "boolean"
+  | "null"
+  | "punct"
+  | "comment"
+  | "tag"
+  | "plain";
+
+export interface BlockSpan {
+  text: string;
+  kind: SpanKind;
+  /** Nesting depth; matching bracket/tag pairs share it, keys take their level's. */
+  depth: number;
+}
 
 export interface StructuredBlock {
   id: number;
@@ -25,6 +45,10 @@ export interface StructuredBlock {
   html?: string;
   page: number | null;
   level: number;
+  /** Syntax colouring segments; concat(text) equals block.text. Empty = plain. */
+  spans?: BlockSpan[];
+  /** Leading indent in monospace columns; wrapped lines keep this indent. */
+  indent?: number;
   image?: string;
   caption?: string;
 }
@@ -62,6 +86,7 @@ export const BLOCK_KIND_LABELS: Record<BlockKind, string> = {
   caption: "图表",
   figure: "图片",
   meta: "作者信息",
+  line: "结构化行",
 };
 
 export type Section = "front" | "abstract" | "body" | "references" | "notes";

@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { DragEvent as ReactDragEvent, PointerEvent as ReactPointerEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import type { DragDropEvent } from "@tauri-apps/api/webview";
+import type { Event as TauriEvent, UnlistenFn } from "@tauri-apps/api/event";
 import Sidebar from "./components/Sidebar";
+import { ConfirmProvider, useConfirm } from "./components/ConfirmProvider";
 import Toolbar from "./components/Toolbar";
 import Reader from "./components/Reader";
 import RightPane, { MIN_PANEL_WIDTH } from "./components/RightPane";
@@ -74,7 +78,7 @@ function loadZoom(): number {
   }
 }
 
-export default function App() {
+function AppShell() {
   const [documents, setDocuments] = useState<DocumentInfo[]>([]);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [services, setServices] = useState<ServiceInfo[]>([]);
@@ -96,6 +100,7 @@ export default function App() {
   const [selectionText, setSelectionText] = useState<string | null>(null);
   const [activePanelId, setActivePanelId] = useState<string | null>("translate");
   const [opening, setOpening] = useState(false);
+  const [documentDragActive, setDocumentDragActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recentIds, setRecentIds] = useState<string[]>(loadRecentIds);
   const [paneWidth, setPaneWidth] = useState(loadPaneWidth);
@@ -114,8 +119,10 @@ export default function App() {
   const selectionSeq = useRef(0);
   const readingAbortRef = useRef<AbortController | null>(null);
   const pendingBlockRef = useRef<number | null>(null);
+  const openingRef = useRef(false);
 
   const showError = useCallback((message: string) => setError(message), []);
+  const confirm = useConfirm();
 
   const persistRecent = useCallback((ids: string[]) => {
     try {
@@ -272,10 +279,38 @@ export default function App() {
     [plugins],
   );
 
+  const openPaths = useCallback(
+    async (paths: string[]) => {
+      if (paths.length === 0 || openingRef.current) return;
+      openingRef.current = true;
+      setOpening(true);
+      try {
+        let last: DocumentInfo | null = null;
+        for (const path of paths) {
+          try {
+            const doc = await api.openDocument(path);
+            last = doc;
+            setDocuments((prev) =>
+              prev.some((existing) => existing.id === doc.id) ? prev : [...prev, doc],
+            );
+            markRecent(doc.id);
+          } catch (err) {
+            showError(`打开文件失败：${String(err)}`);
+          }
+        }
+        if (last) setActiveDoc(last);
+      } finally {
+        openingRef.current = false;
+        setOpening(false);
+      }
+    },
+    [markRecent, showError],
+  );
+
   const handleOpenFiles = useCallback(async () => {
-    setOpening(true);
+    let picked: string | string[] | null;
     try {
-      const picked = await open({
+      picked = await open({
         multiple: true,
         filters: [
           {
@@ -285,32 +320,85 @@ export default function App() {
           ...(magicSniffing ? [{ name: "所有文件", extensions: ["*"] }] : []),
         ],
       });
-      if (!picked) return;
-      const paths = Array.isArray(picked) ? picked : [picked];
-      let last: DocumentInfo | null = null;
-      for (const path of paths) {
-        try {
-          const doc = await api.openDocument(path);
-          last = doc;
-          setDocuments((prev) =>
-            prev.some((existing) => existing.id === doc.id) ? prev : [...prev, doc],
-          );
-          markRecent(doc.id);
-        } catch (err) {
-          showError(`打开文件失败：${String(err)}`);
-        }
-      }
-      if (last) setActiveDoc(last);
     } catch (err) {
       showError(`打开文件对话框失败：${String(err)}`);
-    } finally {
-      setOpening(false);
+      return;
     }
-  }, [magicSniffing, markRecent, parserExtensions, showError]);
+    if (!picked) return;
+    await openPaths(Array.isArray(picked) ? picked : [picked]);
+  }, [magicSniffing, openPaths, parserExtensions, showError]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: UnlistenFn | undefined;
+    void getCurrentWebview()
+      .onDragDropEvent((event: TauriEvent<DragDropEvent>) => {
+        const payload = event.payload;
+        const documentPaths =
+          payload.type === "enter" || payload.type === "drop"
+            ? payload.paths.filter((path) => !path.toLowerCase().endsWith(".zip"))
+            : [];
+        if (payload.type === "enter") {
+          setDocumentDragActive(documentPaths.length > 0);
+        } else if (payload.type === "leave") {
+          setDocumentDragActive(false);
+        } else if (payload.type === "drop") {
+          setDocumentDragActive(false);
+          void openPaths(documentPaths);
+        }
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [openPaths]);
+
+  const handleDocumentDragEnter = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+    const files = Array.from(event.dataTransfer.items)
+      .filter((item) => item.kind === "file")
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => file !== null);
+    const onlyPluginPackages =
+      files.length > 0 && files.every((file) => file.name.toLowerCase().endsWith(".zip"));
+    if (!onlyPluginPackages) setDocumentDragActive(true);
+  };
+
+  const handleDocumentDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleDocumentDragLeave = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setDocumentDragActive(false);
+    }
+  };
+
+  const handleDocumentDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const paths = Array.from(event.dataTransfer.files)
+      .map((file) => (file as File & { path?: string }).path)
+      .filter(
+        (path): path is string =>
+          typeof path === "string" && !path.toLowerCase().endsWith(".zip"),
+      );
+    void openPaths(paths);
+  };
 
   const handleRemove = useCallback(
     async (doc: DocumentInfo) => {
-      if (!window.confirm(`确定从文库移除《${doc.title}》吗？`)) return;
+      const ok = await confirm({
+        title: "移除文档",
+        message: `确定从文库移除《${doc.title}》吗？`,
+        confirmLabel: "移除",
+      });
+      if (!ok) return;
       try {
         await api.removeDocument(doc.id);
         setDocuments((prev) => prev.filter((existing) => existing.id !== doc.id));
@@ -325,7 +413,39 @@ export default function App() {
         showError(`移除文档失败：${String(err)}`);
       }
     },
-    [persistRecent, showError],
+    [confirm, persistRecent, showError],
+  );
+
+  const handleRemoveMany = useCallback(
+    async (docs: DocumentInfo[]) => {
+      if (docs.length === 0) return false;
+      const ok = await confirm({
+        title: "批量移除",
+        message: `确定从文库移除所选 ${docs.length} 个文档吗？`,
+        confirmLabel: "移除",
+      });
+      if (!ok) return false;
+      const removed = new Set<string>();
+      for (const doc of docs) {
+        try {
+          await api.removeDocument(doc.id);
+          removed.add(doc.id);
+        } catch (err) {
+          showError(`移除《${doc.title}》失败：${String(err)}`);
+        }
+      }
+      if (removed.size === 0) return false;
+      setDocuments((prev) => prev.filter((existing) => !removed.has(existing.id)));
+      setRecentIds((prev) => {
+        const next = prev.filter((id) => !removed.has(id));
+        persistRecent(next);
+        return next;
+      });
+      for (const id of removed) readingCache.current.delete(id);
+      setActiveDoc((prev) => (prev && removed.has(prev.id) ? null : prev));
+      return true;
+    },
+    [confirm, persistRecent, showError],
   );
 
   const handleCreateCollection = useCallback(
@@ -830,7 +950,24 @@ export default function App() {
   const noScroll = content?.kind === "epub" && mode === "original";
 
   return (
-    <div className="app">
+    <div
+      className="app"
+      onDragEnter={handleDocumentDragEnter}
+      onDragOver={handleDocumentDragOver}
+      onDragLeave={handleDocumentDragLeave}
+      onDrop={handleDocumentDrop}
+    >
+      {documentDragActive && (
+        <div className="file-drop-overlay" role="status" aria-live="polite">
+          <div className="file-drop-card">
+            <span className="file-drop-icon" aria-hidden="true">
+              ↓
+            </span>
+            <strong>松开以打开文档</strong>
+            <span>支持 PDF、EPUB、Word、Markdown、文本及已启用插件格式</span>
+          </div>
+        </div>
+      )}
       {error && (
         <div className="error-banner" role="alert">
           <span>{error}</span>
@@ -850,6 +987,7 @@ export default function App() {
           onOpenFiles={() => void handleOpenFiles()}
           onSelect={handleSelectDoc}
           onRemove={(doc) => void handleRemove(doc)}
+          onRemoveMany={(docs) => handleRemoveMany(docs)}
           onCreateCollection={(name, parentId) => void handleCreateCollection(name, parentId)}
           onRenameCollection={(id, name) => void handleRenameCollection(id, name)}
           onDeleteCollection={(id) => void handleDeleteCollection(id)}
@@ -937,5 +1075,13 @@ export default function App() {
         />
       </div>
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ConfirmProvider>
+      <AppShell />
+    </ConfirmProvider>
   );
 }

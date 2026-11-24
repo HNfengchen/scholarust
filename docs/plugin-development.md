@@ -7,13 +7,13 @@
 
 | 键 | 值 |
 | --- | --- |
-| `docVersion` | `3.1.0` |
-| `contractVersion` | `3` |
-| `hostApiVersion` | `3`（`plugin.json.apiVersion` 允许 `1..=3`） |
+| `docVersion` | `4.3.0` |
+| `contractVersion` | `4` |
+| `hostApiVersion` | `4`（`plugin.json.apiVersion` 允许 `1..=4`） |
 | `runtime` | Extism 1.41 / Wasmtime 49 / Tauri 2 |
-| `updatedAt` | `2026-11-12` |
+| `updatedAt` | `2026-11-17` |
 | `machineContract` | [§14](#14-机器可读契约json) |
-| `referenceImplementation` | `plugins/example-translate/` |
+| `referenceImplementation` | `plugins/example-translate/`、`plugins/text-translate/`、`plugins/structured-files/` |
 
 ### 0.1 怎么读
 
@@ -33,8 +33,11 @@
 6. 任何未在 §14 声明的字段、枚举值或接口都属于非法调用，应返回错误而不是猜测。
 7. 错误不是结构化对象：`EXPORT`/`HOST_FN` 抛出 Extism 错误，`IPC` 返回 rejected promise（`string`）。
    生成代码时只透传错误消息，不要假设存在 `code` 字段。
-8. 交互面板（`actions` / `form` 节）需要 `action` 导出与 `apiVersion >= 3`；`action` 的输入是
+8. 交互面板（`actions` / 无 `behavior` 的 `form` 节）需要 `action` 导出与 `apiVersion >= 3`；`action` 的输入是
    `{"panelId","actionId","values"?}`，输出是 `{"sections"?, "notice"?}`，**不是** HTML。
+9. `apiVersion >= 4` 新增两件事：面板 `attachTo` 把面板挂载为宿主面板的标签页（当前仅 `"translate"`）；
+   `form` 节可声明 `behavior: "translate"`，提交由宿主翻译流水线处理（含 middleware），**不需要** `action` 导出，
+   且只允许静态面板、必须含 `text`/`textarea` 字段。
 
 ---
 
@@ -213,7 +216,7 @@ my-plugin.zip
 | `description` | string | 否 | `""` | 自由文本，显示在插件卡片 | `"材料术语替换"` |
 | `entry` | string | 是 | — | 纯文件名；非空；不含 `/`、`\`、`..`、`:` | `"materials_terms.wasm"` |
 | `enabled` | boolean | 否 | `true` | 导入后是否立即启用 | `true` |
-| `apiVersion` | integer | 否 | `1` | 仅允许 `1..=3`（交互节需 `3`） | `3` |
+| `apiVersion` | integer | 否 | `1` | 仅允许 `1..=4`（交互节需 `3`；`attachTo`/`behavior` 需 `4`） | `4` |
 | `kind` | string | 否 | `"translate"` | 枚举：`translate` / `panel` / `parser` / `middleware` | `"translate"` |
 | `permissions` | object | 否 | 见 §4.2 | 见 §4.2 | 见示例 |
 | `contributes` | object | 否 | `{}` | 见 §4.3、§4.4 | 见示例 |
@@ -255,6 +258,7 @@ my-plugin.zip
 | `description` | string | 否 | `""` | ≤500 字节 | `"只读统计"` |
 | `icon` | string | 否 | `"info"` | 枚举：`info`/`list`/`table`/`book`/`notes`/`sparkle` | `"book"` |
 | `dynamic` | boolean | 否 | `false` | `true` 时插件必须导出 `panel` | `false` |
+| `attachTo` | string | 否 | 省略 | 仅允许 `"translate"`；需 `apiVersion >= 4`；把面板挂载为宿主翻译面板的标签页，而不是扩展面板里的独立主面板 | `"translate"` |
 | `sections` | array | 否 | `[]` | ≤32 项；类型见 §7.4 | 见示例 |
 
 Section 约束：
@@ -265,14 +269,19 @@ Section 约束：
 | `list` | `items` | ≤200 项，每项 ≤4 KiB |
 | `keyValue` | `items` | ≤200 项，`key`/`value` 各 ≤4 KiB |
 | `actions` | `items` | 1–8 个按钮；`id` 1–64 字节 `[A-Za-z0-9_-]` 且同节唯一；`label` ≤64 字节；`tone` ∈ `default`/`primary`/`danger`；`disabled` 可选 |
-| `form` | `id`、`submitLabel`、`fields` | `id` 同控件规则；`submitLabel` ≤64 字节；1–12 个字段，`id` 唯一；`label` ≤80，`placeholder` ≤200；`kind` ∈ `text`/`textarea`/`number`/`select`/`checkbox`；`select` 1–32 个选项（`value` ≤200、`label` ≤80）；`number` 可带 `min`/`max` |
+| `form` | `id`、`submitLabel`、`fields`、`behavior?` | `id` 同控件规则；`submitLabel` ≤64 字节；1–12 个字段，`id` 唯一；`label` ≤80，`placeholder` ≤200；`kind` ∈ `text`/`textarea`/`number`/`select`/`checkbox`；`select` 1–32 个选项（`value` ≤200、`label` ≤80）；`number` 可带 `min`/`max`；`behavior` 仅允许 `"translate"`（见下） |
 | `chart` | `kind`、`labels`、`series` | `kind` ∈ `bar`/`line`/`pie`；1–64 个标签（各 ≤120 字节）；1–4 条 `series`，`values` 数量与 `labels` 一致且为有限数字 |
 
 - 整个 `contributes` 的文本总量（描述、section 文本、parser label/extensions）≤64 KiB。
 - 一个面板最多 8 个；`kind: "panel"` 至少贡献 1 个面板。
-- 静态内容只以固定元素渲染，不执行 HTML/脚本；按钮与表单只会回调 `PLUGIN.ACTION`。
-- `actions`/`form` 属于交互节：要求 `apiVersion >= 3` 且插件导出 `action`；否则导入失败。
-- `dynamic: true` 的 `sections` 作为初始占位或回退内容；实际内容由 `PLUGIN.PANEL` 返回。
+- 静态内容只以固定元素渲染，不执行 HTML/脚本；按钮与无 `behavior` 的表单只会回调 `PLUGIN.ACTION`。
+- `actions`/无 `behavior` 的 `form` 属于交互节：要求 `apiVersion >= 3` 且插件导出 `action`；否则导入失败。
+- `behavior: "translate"` 的 `form` 由宿主接管提交（走当前翻译服务与目标语言，并经过 middleware），
+  要求 `apiVersion >= 4`、静态面板（`dynamic: false`）、至少一个 `text`/`textarea` 字段；**不需要** `action` 导出。
+  宿主响应见 §5.4「宿主接管的 translate 表单」。
+- `attachTo: "translate"` 的面板出现在右侧翻译面板的标签栏（与「划词翻译」并列），不再出现在扩展面板的主面板列表；
+  要求 `apiVersion >= 4`。没有任何挂载插件时翻译面板不显示标签栏。
+- `dynamic: true` 的 `sections` 作为初始占位或回退内容；实际内容由 `PLUGIN.PANEL` 返回；动态响应中不允许出现 `behavior` 表单。
 
 ### 4.4 `contributes.parsers[]`
 
@@ -293,7 +302,9 @@ Section 约束：
 | 规则 | 结果 |
 | --- | --- |
 | `kind` 非 `translate`/`panel`/`parser`/`middleware` | 拒绝 |
-| `apiVersion` 为 0 或 >2 | 拒绝 |
+| `apiVersion` 为 0 或 >4 | 拒绝 |
+| `attachTo` 未知宿主面板，或 `apiVersion < 4` | 拒绝 |
+| `behavior` 表单出现在动态面板、缺少 text/textarea 字段，或 `apiVersion < 4` | 拒绝 |
 | 动态面板但无 `panel` 导出 | 拒绝 |
 | `panel` 类型但无面板 | 拒绝 |
 | `parser` 类型但无 parsers，或非 parser 声明 parsers | 拒绝 |
@@ -399,11 +410,18 @@ pub fn translate(input: String) -> FnResult<String> {
 | `blocks[].kind` | string | 否 | 枚举见 §7.2；空字符串按 `paragraph` | `"heading"` |
 | `blocks[].text` | string | 是 | 文本；`figure` 时为图注 | `"1 Introduction"` |
 | `blocks[].level` | integer | 否 | 默认 `0`；越界钳制到 `0..=6` | `1` |
+| `blocks[].spans` | array<ParsedSpan> | 否 | 默认空（按普通文本渲染）；≤1024 项；拼接 `text` 必须等于块 `text`，否则拒绝 | 见下 |
+| `blocks[].spans[].text` | string | 是 | 分段文本 | `"{"` |
+| `blocks[].spans[].kind` | string | 是 | 枚举：`bracket`/`key`/`string`/`number`/`boolean`/`null`/`punct`/`comment`/`tag`/`plain` | `"bracket"` |
+| `blocks[].spans[].depth` | integer | 否 | 默认 `0`；嵌套深度，≤64，超出拒绝 | `1` |
+| `blocks[].indent` | integer | 否 | 默认 `0`；`line` 块的悬挂缩进列数；≤64，超出拒绝 | `4` |
 | `blocks[].image` | string? | 否 | 仅 `figure`；`data:image/...;base64,...`；单张 ≤2 MiB | `"data:image/png;base64,..."` |
 | `blocks[].id` | integer | 否 | 由宿主生成，插件提供会被忽略 | — |
 
 - 图片总量 ≤16 MiB；非 `figure` 块携带 `image` 会被拒绝；`figure` 无 `image` 也会被拒绝。
 - 宿主按数组顺序生成连续 `id`；阅读视图、大纲、逐段翻译直接复用这些块。
+- `line` 块在原文视图与阅读模式都按 `indent` 逐行渲染：等宽字体、长行自动换行，换行首字对齐该行缩进（悬挂缩进）；不参与逐段/批量翻译。
+- `line` 块按 `spans` 做通用语法着色（Bracket Pair Colorizer 式）：`bracket`/`tag` 的开闭配对共用同一 `depth`，渲染为深度色板（6 色循环）中该深度的颜色；`key` 取所在嵌套深度的同色并加粗；`string`/`number`/`boolean`/`null`/`comment` 按值类型固定色；`punct`/`plain` 用默认文本色。着色只依赖语法结构，不依赖字段名或关键词，任何内容都适用。`spans` 为空时整行按普通文本渲染（兼容旧插件）。注意与面板 `actions[].tone`（按钮样式枚举）无关。
 - 原文视图显示提取后的纯文本；`figure` 的图片只在阅读模式渲染。
 
 完整示例（按行读取 JSON Lines 文件）：
@@ -554,8 +572,8 @@ pub fn panel(input: String) -> FnResult<String> {
 | `method` | `EXPORT` |
 | `path` | `wasm://plugin/action` |
 | 方向 | 宿主 → 插件 |
-| 适用 `kind` | 任意贡献了交互面板（`actions` / `form` 节）的插件 |
-| 必需导出 | `action`（声明交互节时） |
+| 适用 `kind` | 任意贡献了交互面板（`actions` / 无 `behavior` 的 `form` 节）的插件 |
+| 必需导出 | `action`（声明交互节时；`behavior: "translate"` 表单除外） |
 | 权限 | 无（插件内部调用其他能力时按各自权限校验） |
 | 请求 Schema | `PanelActionRequest`（§7.4） |
 | 响应 Schema | `PanelActionResponse`（§7.4） |
@@ -581,6 +599,17 @@ pub fn panel(input: String) -> FnResult<String> {
 - 表单提交：`actionId` 等于 `form.id`，并携带 `values`。
 - 未返回 `sections` 时：动态面板由宿主重新调用 `PLUGIN.PANEL` 刷新；静态面板只显示 `notice`。
 - 失败或结构非法时，宿主保留当前面板内容并显示错误；`sections` 只以固定元素渲染，不执行 HTML。
+
+**宿主接管的 translate 表单（`apiVersion >= 4`）**：
+
+当 `actionId` 命中某个静态面板中 `behavior: "translate"` 的表单时，宿主**不调用**插件的 `action`，而是直接执行翻译流水线：
+
+1. 取 `values` 中首个 `text`/`textarea` 字段的值并 trim 作为原文；为空时只返回 `notice: "请输入要翻译的文本"`，不带 `sections`。
+2. 按设置中的翻译服务与目标语言执行翻译（含语言检测、同语言跳过与服务回退），结果再依次经过所有启用的 middleware。
+3. 响应 `sections` 固定为三项：该表单的回显（提交文本写回对应字段的 `value`，避免整块替换后输入丢失）、
+   `paragraph`（译文；失败时为 `翻译失败：<错误消息>`）、`keyValue`（`服务` 与 `目标语言`）。
+
+因此这类插件可以是零导出 WASM；完整示例见 `plugins/text-translate/`（`attachTo: "translate"` + `behavior: "translate"`）。
 
 完整示例（无状态按钮）：
 
@@ -1008,6 +1037,8 @@ const response = await invoke<PanelActionResponse>("plugin_panel_action", {
 });
 ```
 
+- `actionId` 命中 `behavior: "translate"` 的静态表单时，宿主执行翻译流水线并返回固定三节响应（§5.4），不调用插件 `action`。
+
 ### 6.16 `IPC.PARSE_DOCUMENT`
 
 | 元数据 | 值 |
@@ -1128,6 +1159,7 @@ await invoke("set_plugin_document", { document: null });
 | `caption` | 图表标题（纯文本） |
 | `meta` | 作者/机构等元信息 |
 | `figure` | 图片（必须携带 `image`，`text` 为图注） |
+| `line` | 结构化行（`indent` 为悬挂缩进列数；长行换行首字对齐该缩进；`spans` 为语法着色分段） |
 
 ### 7.3 动态面板
 
@@ -1161,6 +1193,11 @@ await invoke("set_plugin_document", { document: null });
   { "id": "enabled", "label": "启用", "kind": "checkbox", "value": true }
 ]}
 
+// 宿主接管的翻译表单（apiVersion >= 4，静态面板，无需 action 导出）
+{ "type": "form", "id": "translate", "behavior": "translate", "submitLabel": "翻译", "fields": [
+  { "id": "text", "label": "原文", "kind": "textarea", "placeholder": "输入要翻译的文本", "required": true }
+]}
+
 // 图表：最多 4 条系列，values 与 labels 一一对应
 { "type": "chart", "kind": "bar", "title": "数量",
   "labels": ["A", "B"], "series": [{ "name": "数量", "values": [3, 5] }] }
@@ -1172,11 +1209,12 @@ await invoke("set_plugin_document", { document: null });
 | `list` | `items: string[]` | ≤200 项，每项 ≤4 KiB |
 | `keyValue` | `items: {key: string, value: string}[]` | ≤200 项，各字段 ≤4 KiB |
 | `actions` | `items: PanelActionItem[]` | 1–8 个；`id` 唯一且 1–64 `[A-Za-z0-9_-]`；`label` ≤64；`tone` ∈ `default`/`primary`/`danger` |
-| `form` | `id`、`submitLabel?`、`fields: PanelFormField[]` | 1–12 个字段；字段 `id` 唯一；`label` ≤80；`placeholder` ≤200；`select` 1–32 个选项 |
+| `form` | `id`、`submitLabel?`、`fields: PanelFormField[]`、`behavior?` | 1–12 个字段；字段 `id` 唯一；`label` ≤80；`placeholder` ≤200；`select` 1–32 个选项；`behavior` 仅 `"translate"` |
 | `chart` | `kind`、`title?`、`labels: string[]`、`series: {name, values: number[]}[]` | 1–64 个标签；1–4 条系列；`values` 与 `labels` 等长且为有限数字 |
 
 - 表单字段 `kind` 枚举：`text` / `textarea` / `number` / `select` / `checkbox`；`select` 必须带 `options`，其他类型不允许 `options`。
-- `actions` 与 `form` 属于交互节：插件必须声明 `apiVersion >= 3` 并导出 `action`。
+- `actions` 与无 `behavior` 的 `form` 属于交互节：插件必须声明 `apiVersion >= 3` 并导出 `action`。
+- `behavior: "translate"` 的 `form` 不是交互节：宿主接管提交（§5.4），要求 `apiVersion >= 4`、静态面板、含 `text`/`textarea` 字段。
 
 **动作请求/响应**（对应 `PLUGIN.ACTION`，见 §5.4）：
 
@@ -1316,10 +1354,10 @@ await invoke("set_plugin_document", { document: null });
 | `E_MANIFEST_NAME` | 插件名非法 | `plugin name ...` | 见 §4.1 |
 | `E_MANIFEST_VERSION` | 版本为空 | `plugin version must not be empty` | 填版本号 |
 | `E_MANIFEST_ENTRY` | 入口名非法 | `invalid wasm entry` | 使用纯文件名 |
-| `E_MANIFEST_API` | API 版本不支持 | `plugin apiVersion ... is not supported` / `interactive panel sections require apiVersion 3` | 改为 `1..=3`，交互节用 `3` |
+| `E_MANIFEST_API` | API 版本不支持 | `plugin apiVersion ... is not supported` / `interactive panel sections require apiVersion 3` / `attachTo requires apiVersion 4` / `form behavior requires apiVersion 4` | 改为 `1..=4`；交互节用 `3`，`attachTo`/`behavior` 用 `4` |
 | `E_MANIFEST_KIND` | 类型未开放 | `该插件类型尚未开放` | 使用 `translate`/`panel`/`parser`/`middleware` 之一 |
 | `E_MANIFEST_PERMISSION` | HTTP 主机非法 | `too many HTTP hosts` / `invalid HTTP host` / `wildcard-only` / `must not point at the local machine` | 收紧白名单 |
-| `E_MANIFEST_PANEL` | 面板字段越界 | `too many contributed panels` / `invalid panel` / `panel content is too large` / `actions must contain` / `invalid form field` / `a chart must` | 见 §4.3 |
+| `E_MANIFEST_PANEL` | 面板字段越界 | `too many contributed panels` / `invalid panel` / `panel content is too large` / `actions must contain` / `invalid form field` / `a chart must` / `unknown attachTo host panel` / `translate behavior forms are only supported in static panels` / `a translate form needs a text or textarea field` | 见 §4.3 |
 | `E_MANIFEST_PARSER` | 解析声明越界 | `invalid parser id` / `invalid extension` / `duplicate parser extension` / `handled by a built-in reader` / `invalid magic` | 见 §4.4 |
 | `E_INSTALL_CONFLICT` | 扩展名被其他启用插件占用 | `扩展名冲突：` | 停用/卸载冲突插件 |
 | `E_INSTALL_PROBE` | 探针实例化失败 | `failed to instantiate wasm` | 检查 wasm 与限额 |
@@ -1338,7 +1376,7 @@ await invoke("set_plugin_document", { document: null });
 | `E_PLUGIN_RESULT_MISSING` | 翻译返回结构错误 | `plugin returned no 'result' field` | 否 |
 | `E_EXPORT_ACTION_MISSING` | 交互面板缺少导出 | `interactive panels require an 'action' export` | 否，导出 `action` |
 | `E_ACTION_VALUES` | 动作参数不合规 | `动作参数必须是对象` / `动作参数只支持字符串、数字或布尔值` / `动作参数过多` / `动作参数字符串总量过大` | 否，修正表单值 |
-| `E_PARSER_CONTRACT` | 块/文本/图片不合规 | `未知块类型` / `文本过多` / `只有 figure 块可以携带图片` / `figure 块必须携带图片` / `图片必须是 data:image` / `图片数据不是有效的 base64` / `图片总大小过大` | 否 |
+| `E_PARSER_CONTRACT` | 块/文本/图片不合规 | `未知块类型` / `文本过多` / `只有 figure 块可以携带图片` / `figure 块必须携带图片` / `图片必须是 data:image` / `图片数据不是有效的 base64` / `图片总大小过大` / `缩进过深` | 否 |
 | `E_PERMISSION_DENIED` | 未声明能力 | `did not request the ... permission` | 否 |
 | `E_STORAGE_KEY` | 键非法 | `invalid storage key` | 否 |
 | `E_STORAGE_VALUE` | 单值过大 | `storage value too large` | 否 |
@@ -1351,6 +1389,7 @@ await invoke("set_plugin_document", { document: null });
 | `E_PANEL_UNKNOWN` | 面板不存在/非动态 | `面板不存在或不是动态面板` | 否 |
 | `E_PANEL_JSON` | 面板返回非 JSON | `动态面板返回了无效 JSON` | 否 |
 | `E_PANEL_OUTPUT` | 面板输出过大 | `动态面板返回的内容过大` | 否 |
+| `E_PANEL_BEHAVIOR` | 动态面板返回带 `behavior` 的表单 | `动态面板不支持 translate 行为表单` | 否 |
 | `E_PLUGIN_ENABLE_CONFLICT` | 启用时扩展名冲突 | `无法启用：` | 停用冲突插件后重试 |
 
 ### 8.3 文档与 IPC
@@ -1462,6 +1501,8 @@ await invoke("set_plugin_document", { document: null });
 ### 10.5 交互节（`actions` / `form` / `chart`）
 
 - 声明 `apiVersion: 3` 并导出 `action`；按钮 `id` 与表单 `id` 在 `action` 里区分处理。
+- 只想做「输入文本 → 翻译」的面板时，不要写 `action`：用 `apiVersion: 4` + `behavior: "translate"` 表单
+  （配 `attachTo: "translate"` 挂到翻译面板标签栏），宿主负责服务选择、回退与 middleware，见 `plugins/text-translate/`。
 - 动作应快速返回（默认 10 秒）；耗时操作放到动态面板刷新或后台流程里。
 - 返回 `sections` 会整体替换当前面板，适合“点击后更新内容”；只返回 `notice` 适合纯提示。
 - 表单值只信任宿主传回的标量；不要假设字段一定存在或类型正确。
@@ -1484,7 +1525,8 @@ await invoke("set_plugin_document", { document: null });
 | 导入报缺少 `translate` | 未导出或函数名不是 `translate` | 使用 `#[plugin_fn] pub fn translate(...)` |
 | 导入报缺少 `extract` | `kind:"parser"` 但未导出 `extract` | 导出 `extract` 或改 `kind` |
 | 导入报缺少 `panel` | 有 `dynamic: true` 面板但未导出 `panel` | 导出 `panel` 或关闭 `dynamic` |
-| 导入报缺少 `action` | 使用了 `actions`/`form` 但未导出 `action` 或 `apiVersion < 3` | 导出 `action` 并声明 `apiVersion: 3` |
+| 导入报缺少 `action` | 使用了 `actions`/无 `behavior` 的 `form` 但未导出 `action` 或 `apiVersion < 3` | 导出 `action` 并声明 `apiVersion: 3`；纯翻译输入面板改用 `behavior: "translate"`（无需 `action`） |
+| 翻译面板看不到插件标签 | 插件未启用、`apiVersion < 4` 或缺少 `attachTo: "translate"` | 对照 §4.3 检查清单；标签栏只在有挂载插件时出现 |
 | 点击按钮无反应/报错 | `actionId` 未处理、表单值类型不符或动作返回非法 JSON | 对照 §5.4 校验请求与响应 |
 | 表单提交后字段丢失 | 返回的 `sections` 替换了整块面板，未包含表单 | 需要保留表单时在响应里重新返回表单节 |
 | 自定义文件打不开 | 插件未启用/扩展名拼写不一致/与其他插件冲突 | 检查启用状态、扩展名与 `conflict` 字段 |
@@ -1583,11 +1625,11 @@ zip -j my-plugin.zip plugin.json \
 
 ```json
 {
-  "contractVersion": 3,
-  "docVersion": "3.1.0",
-  "hostApiVersion": 3,
-  "apiVersionRange": [1, 3],
-  "updatedAt": "2026-11-12",
+  "contractVersion": 4,
+  "docVersion": "4.3.0",
+  "hostApiVersion": 4,
+  "apiVersionRange": [1, 4],
+  "updatedAt": "2026-11-17",
   "runtime": "Extism 1.41 / Wasmtime 49 / Tauri 2",
   "naming": {
     "json": "camelCase",
@@ -1607,6 +1649,7 @@ zip -j my-plugin.zip plugin.json \
     "MANIFEST": { "pathFormat": "zip://plugin.json", "direction": "host", "transport": "zip-read" }
   },
   "kinds": ["translate", "panel", "parser", "middleware"],
+  "hostPanels": ["translate"],
   "builtinExtensions": ["pdf", "epub", "docx", "md", "markdown", "txt", "text"],
   "interfaces": [
     {
@@ -1663,7 +1706,8 @@ zip -j my-plugin.zip plugin.json \
       "export": "action",
       "requiredExport": true,
       "kinds": ["translate", "panel", "parser", "middleware"],
-      "requires": "at least one contributed panel with actions/form sections (apiVersion >= 3)",
+      "requires": "at least one contributed panel with actions/form sections without behavior (apiVersion >= 3); behavior=translate forms are host-handled and need no export",
+      "hostIntercept": "actionId matching a static form with behavior=translate runs the host translation pipeline (settings service/targetLang + middlewares); response sections = [form echo, paragraph result, keyValue service/targetLang]; empty text returns notice only",
       "permissions": [],
       "request": { "schema": "PanelActionRequest", "contentType": "application/json", "encoding": "utf-8" },
       "response": { "schema": "PanelActionResponse", "contentType": "application/json", "encoding": "utf-8" },
@@ -1821,7 +1865,7 @@ zip -j my-plugin.zip plugin.json \
       "direction": "frontend->host",
       "request": { "schema": "PluginPanelContentArgs" },
       "response": { "schema": "PanelSection", "isArray": true },
-      "errors": ["E_PLUGIN_NOT_ENABLED", "E_PANEL_UNKNOWN", "E_PANEL_JSON", "E_PANEL_OUTPUT", "E_PLUGIN_CALL"],
+      "errors": ["E_PLUGIN_NOT_ENABLED", "E_PANEL_UNKNOWN", "E_PANEL_JSON", "E_PANEL_OUTPUT", "E_PANEL_BEHAVIOR", "E_PLUGIN_CALL"],
       "docSection": "6.14"
     },
     {
@@ -1902,13 +1946,24 @@ zip -j my-plugin.zip plugin.json \
     "ParsedBlock": {
       "type": "object", "additionalProperties": false, "required": ["text"],
       "properties": {
-        "kind": { "type": "string", "enum": ["title", "heading", "abstract", "paragraph", "note", "reference", "references", "caption", "meta", "figure"], "default": "paragraph" },
+        "kind": { "type": "string", "enum": ["title", "heading", "abstract", "paragraph", "note", "reference", "references", "caption", "meta", "figure", "line"], "default": "paragraph" },
         "text": { "type": "string", "note": "caption when kind=figure" },
         "level": { "type": "integer", "minimum": 0, "maximum": 6, "default": 0 },
+        "spans": { "type": "array", "maxItems": 1024, "default": [], "items": { "$ref": "#/schemas/ParsedSpan" }, "note": "syntax colouring for kind=line; empty renders plain" },
+        "indent": { "type": "integer", "minimum": 0, "maximum": 64, "default": 0, "note": "hanging indent columns for kind=line" },
         "image": { "type": "string", "pattern": "^data:image/[A-Za-z0-9.+-]+;base64,", "maxBytes": 2097152, "note": "only for kind=figure" },
         "id": { "type": "integer", "readOnly": true, "note": "host-assigned; plugin value ignored" }
       },
-      "constraints": ["kind=figure requires image", "kind!=figure must not include image", "total image bytes <= 16777216", "image payload must be valid base64"]
+      "constraints": ["kind=figure requires image", "kind!=figure must not include image", "total image bytes <= 16777216", "image payload must be valid base64", "indent <= 64", "concat(spans[].text) must equal block text when spans non-empty"]
+    },
+    "ParsedSpan": {
+      "type": "object", "additionalProperties": false, "required": ["text", "kind"],
+      "properties": {
+        "text": { "type": "string" },
+        "kind": { "type": "string", "enum": ["bracket", "key", "string", "number", "boolean", "null", "punct", "comment", "tag", "plain"] },
+        "depth": { "type": "integer", "minimum": 0, "maximum": 64, "default": 0, "note": "nesting depth; matching bracket/tag pairs share it; keys take their enclosing level" }
+      },
+      "constraints": ["depth <= 64", "spans per block <= 1024"]
     },
     "PanelRequest": {
       "type": "object", "additionalProperties": false, "required": ["panelId"],
@@ -1925,13 +1980,16 @@ zip -j my-plugin.zip plugin.json \
         { "type": "object", "additionalProperties": false, "required": ["type", "items"], "properties": { "type": { "const": "list" }, "items": { "type": "array", "maxItems": 200, "items": { "type": "string", "maxBytes": 4096 } } } },
         { "type": "object", "additionalProperties": false, "required": ["type", "items"], "properties": { "type": { "const": "keyValue" }, "items": { "type": "array", "maxItems": 200, "items": { "type": "object", "additionalProperties": false, "required": ["key", "value"], "properties": { "key": { "type": "string", "maxBytes": 4096 }, "value": { "type": "string", "maxBytes": 4096 } } } } } },
         { "type": "object", "additionalProperties": false, "required": ["type", "items"], "properties": { "type": { "const": "actions" }, "items": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "object", "additionalProperties": false, "required": ["id", "label"], "properties": { "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }, "label": { "type": "string", "maxBytes": 64 }, "tone": { "type": "string", "enum": ["default", "primary", "danger"], "default": "default" }, "disabled": { "type": "boolean", "default": false } } } } } },
-        { "type": "object", "additionalProperties": false, "required": ["type", "id", "fields"], "properties": { "type": { "const": "form" }, "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }, "submitLabel": { "type": "string", "maxBytes": 64 }, "fields": { "type": "array", "minItems": 1, "maxItems": 12, "items": { "type": "object", "additionalProperties": false, "required": ["id", "label"], "properties": { "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }, "label": { "type": "string", "maxBytes": 80 }, "kind": { "type": "string", "enum": ["text", "textarea", "number", "select", "checkbox"], "default": "text" }, "placeholder": { "type": "string", "maxBytes": 200 }, "value": { "oneOf": [{ "type": "string" }, { "type": "number" }, { "type": "boolean" }, { "type": "null" }] }, "options": { "type": "array", "maxItems": 32, "items": { "type": "object", "additionalProperties": false, "required": ["value", "label"], "properties": { "value": { "type": "string", "maxBytes": 200 }, "label": { "type": "string", "maxBytes": 80 } } } }, "required": { "type": "boolean", "default": false }, "min": { "type": "number" }, "max": { "type": "number" } } } } } },
+        { "type": "object", "additionalProperties": false, "required": ["type", "id", "fields"], "properties": { "type": { "const": "form" }, "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }, "submitLabel": { "type": "string", "maxBytes": 64 }, "behavior": { "type": "string", "enum": ["translate"], "note": "host-handled submit; requires apiVersion >= 4, static panel, and a text/textarea field; no action export needed" }, "fields": { "type": "array", "minItems": 1, "maxItems": 12, "items": { "type": "object", "additionalProperties": false, "required": ["id", "label"], "properties": { "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }, "label": { "type": "string", "maxBytes": 80 }, "kind": { "type": "string", "enum": ["text", "textarea", "number", "select", "checkbox"], "default": "text" }, "placeholder": { "type": "string", "maxBytes": 200 }, "value": { "oneOf": [{ "type": "string" }, { "type": "number" }, { "type": "boolean" }, { "type": "null" }] }, "options": { "type": "array", "maxItems": 32, "items": { "type": "object", "additionalProperties": false, "required": ["value", "label"], "properties": { "value": { "type": "string", "maxBytes": 200 }, "label": { "type": "string", "maxBytes": 80 } } } }, "required": { "type": "boolean", "default": false }, "min": { "type": "number" }, "max": { "type": "number" } } } } } },
         { "type": "object", "additionalProperties": false, "required": ["type", "kind", "labels", "series"], "properties": { "type": { "const": "chart" }, "kind": { "type": "string", "enum": ["bar", "line", "pie"] }, "title": { "type": "string", "maxBytes": 120 }, "labels": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "type": "string", "maxBytes": 120 } }, "series": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "type": "object", "additionalProperties": false, "required": ["name", "values"], "properties": { "name": { "type": "string", "maxBytes": 80 }, "values": { "type": "array", "items": { "type": "number" } } } } } } }
       ],
       "constraints": [
         "kind=select requires options; other field kinds must not declare options",
         "chart series.values length must equal labels length",
-        "interactive sections (actions/form) require apiVersion >= 3 and an 'action' export"
+        "interactive sections (actions / form without behavior) require apiVersion >= 3 and an 'action' export",
+        "form behavior=translate requires apiVersion >= 4, dynamic=false, and >=1 text/textarea field; host runs the translation pipeline and no 'action' export is needed",
+        "dynamic panel responses must not contain behavior forms",
+        "attachTo requires apiVersion >= 4 and a hostPanels member"
       ]
     },
     "PanelActionRequest": {
@@ -2018,6 +2076,7 @@ zip -j my-plugin.zip plugin.json \
         "description": { "type": "string", "maxBytes": 500, "default": "" },
         "icon": { "type": "string", "enum": ["info", "list", "table", "book", "notes", "sparkle"], "default": "info" },
         "dynamic": { "type": "boolean", "default": false },
+        "attachTo": { "type": "string", "enum": ["translate"], "note": "requires apiVersion >= 4; mounts the panel as a tab of the host panel instead of a standalone extension panel" },
         "sections": { "type": "array", "maxItems": 32, "default": [], "items": { "$ref": "#/schemas/PanelSection" } }
       }
     },
@@ -2038,7 +2097,7 @@ zip -j my-plugin.zip plugin.json \
         "description": { "type": "string", "default": "" },
         "entry": { "type": "string", "minLength": 1, "constraints": ["plain file name; no / \\ .. :"] },
         "enabled": { "type": "boolean", "default": true },
-        "apiVersion": { "type": "integer", "enum": [1, 2, 3], "default": 1 },
+        "apiVersion": { "type": "integer", "enum": [1, 2, 3, 4], "default": 1 },
         "kind": { "type": "string", "enum": ["translate", "panel", "parser", "middleware"], "default": "translate" },
         "permissions": { "$ref": "#/schemas/PluginPermissions" },
         "contributes": { "type": "object", "additionalProperties": false, "properties": { "panels": { "type": "array", "maxItems": 8, "items": { "$ref": "#/schemas/PanelContribution" } }, "parsers": { "type": "array", "items": { "$ref": "#/schemas/ParserContribution" } } } }
@@ -2048,7 +2107,9 @@ zip -j my-plugin.zip plugin.json \
         "kind=middleware requires 'translate' export and is applied to translation results, never listed as a service",
         "kind=parser requires 'extract' export and >=1 parser; other kinds must not declare parsers",
         "kind=panel requires >=1 panel",
-        "interactive panel sections require apiVersion 3 and an 'action' export",
+        "interactive panel sections (actions / form without behavior) require apiVersion 3 and an 'action' export",
+        "form behavior=translate requires apiVersion 4, a static panel, and a text/textarea field; no 'action' export needed",
+        "attachTo requires apiVersion 4 and a hostPanels member",
         "any dynamic=true panel requires 'panel' export",
         "total contributed text <= 65536 bytes",
         "extensions unique across all enabled plugins"
@@ -2111,10 +2172,10 @@ zip -j my-plugin.zip plugin.json \
     "doc": { "snapshotBlocks": 20000, "snapshotTextBytes": 8388608, "pageBlocks": 200, "pageBytes": 524288 },
     "file": { "fileBytes": 67108864, "chunkBytes": 1048576 },
     "http": { "maxHosts": 32, "hostBytes": 253, "responseBytes": 4194304 },
-    "parser": { "blocks": 20000, "textBytes": 8388608, "titleBytes": 500, "noticeBytes": 4096, "imageBytes": 2097152, "imageTotalBytes": 16777216, "outputBytes": 4194304, "levelRange": [0, 6] },
+    "parser": { "blocks": 20000, "textBytes": 8388608, "titleBytes": 500, "noticeBytes": 4096, "imageBytes": 2097152, "imageTotalBytes": 16777216, "outputBytes": 4194304, "levelRange": [0, 6], "spansMax": 1024, "spanDepthMax": 64, "indentMax": 64 },
     "panel": { "count": 8, "sections": 32, "items": 200, "paragraphBytes": 16384, "itemBytes": 4096, "contributedBytes": 65536, "dynamicOutputBytes": 65536 },
     "log": { "maxChars": 4096 },
-    "manifest": { "apiVersionRange": [1, 2], "panelIdBytes": 64, "panelTitleBytes": 120, "panelDescriptionBytes": 500, "parserIdBytes": 64, "parserLabelBytes": 80, "extensionBytes": 16, "extensionsPerParser": [1, 16], "magicCount": 8, "magicBytes": [1, 32] }
+    "manifest": { "apiVersionRange": [1, 4], "panelIdBytes": 64, "panelTitleBytes": 120, "panelDescriptionBytes": 500, "parserIdBytes": 64, "parserLabelBytes": 80, "extensionBytes": 16, "extensionsPerParser": [1, 16], "magicCount": 8, "magicBytes": [1, 32] }
   },
   "errors": [
     { "id": "E_INSTALL_ZIP", "category": "install", "retryable": false, "messagePatterns": ["invalid zip archive", "zip does not contain a plugin.json", "multiple plugin.json", "zip is missing wasm entry"] },
@@ -2125,10 +2186,10 @@ zip -j my-plugin.zip plugin.json \
     { "id": "E_MANIFEST_NAME", "category": "manifest", "retryable": false, "messagePatterns": ["plugin name"] },
     { "id": "E_MANIFEST_VERSION", "category": "manifest", "retryable": false, "messagePatterns": ["plugin version must not be empty"] },
     { "id": "E_MANIFEST_ENTRY", "category": "manifest", "retryable": false, "messagePatterns": ["invalid wasm entry"] },
-    { "id": "E_MANIFEST_API", "category": "manifest", "retryable": false, "messagePatterns": ["is not supported"] },
+    { "id": "E_MANIFEST_API", "category": "manifest", "retryable": false, "messagePatterns": ["is not supported", "interactive panel sections require apiVersion 3", "attachTo requires apiVersion 4", "form behavior requires apiVersion 4"] },
     { "id": "E_MANIFEST_KIND", "category": "manifest", "retryable": false, "messagePatterns": ["该插件类型尚未开放"] },
     { "id": "E_MANIFEST_PERMISSION", "category": "manifest", "retryable": false, "messagePatterns": ["too many HTTP hosts", "invalid HTTP host", "wildcard-only", "must not point at the local machine"] },
-    { "id": "E_MANIFEST_PANEL", "category": "manifest", "retryable": false, "messagePatterns": ["too many contributed panels", "invalid panel", "panel content is too large"] },
+    { "id": "E_MANIFEST_PANEL", "category": "manifest", "retryable": false, "messagePatterns": ["too many contributed panels", "invalid panel", "panel content is too large", "unknown attachTo host panel", "translate behavior forms are only supported in static panels", "a translate form needs a text or textarea field"] },
     { "id": "E_MANIFEST_PARSER", "category": "manifest", "retryable": false, "messagePatterns": ["invalid parser id", "invalid extension", "duplicate parser extension", "handled by a built-in reader", "invalid magic"] },
     { "id": "E_EXPORT_TRANSLATE_MISSING", "category": "export", "retryable": false, "messagePatterns": ["does not export a 'translate' function"] },
     { "id": "E_EXPORT_EXTRACT_MISSING", "category": "export", "retryable": false, "messagePatterns": ["does not export an 'extract' function"] },
@@ -2138,7 +2199,7 @@ zip -j my-plugin.zip plugin.json \
     { "id": "E_PLUGIN_JSON", "category": "runtime", "retryable": false, "messagePatterns": ["解析插件返回了无效 JSON", "动态面板返回了无效 JSON"] },
     { "id": "E_PLUGIN_OUTPUT", "category": "runtime", "retryable": false, "messagePatterns": ["解析插件输出过大", "plugin output is too large", "动态面板返回的内容过大"] },
     { "id": "E_PLUGIN_RESULT_MISSING", "category": "runtime", "retryable": false, "messagePatterns": ["plugin returned no 'result' field"] },
-    { "id": "E_PARSER_CONTRACT", "category": "runtime", "retryable": false, "messagePatterns": ["未知块类型", "文本过多", "只有 figure 块可以携带图片", "figure 块必须携带图片", "图片必须是 data:image", "图片数据不是有效的 base64", "图片总大小过大"] },
+    { "id": "E_PARSER_CONTRACT", "category": "runtime", "retryable": false, "messagePatterns": ["未知块类型", "文本过多", "只有 figure 块可以携带图片", "figure 块必须携带图片", "图片必须是 data:image", "图片数据不是有效的 base64", "图片总大小过大", "缩进过深"] },
     { "id": "E_PERMISSION_DENIED", "category": "runtime", "retryable": false, "messagePatterns": ["did not request the", "permission"] },
     { "id": "E_STORAGE_KEY", "category": "runtime", "retryable": false, "messagePatterns": ["invalid storage key"] },
     { "id": "E_STORAGE_VALUE", "category": "runtime", "retryable": false, "messagePatterns": ["storage value too large"] },
@@ -2151,6 +2212,7 @@ zip -j my-plugin.zip plugin.json \
     { "id": "E_PANEL_UNKNOWN", "category": "runtime", "retryable": false, "messagePatterns": ["面板不存在或不是动态面板"] },
     { "id": "E_PANEL_JSON", "category": "runtime", "retryable": false, "messagePatterns": ["动态面板返回了无效 JSON"] },
     { "id": "E_PANEL_OUTPUT", "category": "runtime", "retryable": false, "messagePatterns": ["动态面板返回的内容过大"] },
+    { "id": "E_PANEL_BEHAVIOR", "category": "runtime", "retryable": false, "messagePatterns": ["动态面板不支持 translate 行为表单"] },
     { "id": "E_PLUGIN_ENABLE_CONFLICT", "category": "runtime", "retryable": false, "messagePatterns": ["无法启用："] },
     { "id": "E_DOC_UNSUPPORTED", "category": "ipc", "retryable": false, "messagePatterns": ["unsupported file type:"] },
     { "id": "E_PARSER_NOT_FOUND", "category": "ipc", "retryable": false, "messagePatterns": ["未找到可解析"] },

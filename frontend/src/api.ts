@@ -218,6 +218,8 @@ export interface ParsedBlockPayload {
   kind: string;
   text: string;
   level: number;
+  spans?: { text: string; kind: string; depth: number }[];
+  indent?: number;
   image?: string;
 }
 

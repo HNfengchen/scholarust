@@ -131,7 +131,7 @@ export type PluginPanelSection =
   | { type: "list"; items: string[] }
   | { type: "keyValue"; items: PluginPanelKeyValue[] }
   | { type: "actions"; items: PluginPanelActionItem[] }
-  | { type: "form"; id: string; submitLabel?: string; fields: PluginFormField[] }
+  | { type: "form"; id: string; submitLabel?: string; fields: PluginFormField[]; behavior?: "translate" }
   | ({ type: "chart" } & PluginPanelChart);
 
 export interface PluginPanelActionResponse {
@@ -148,6 +148,8 @@ export interface PluginPanel {
   icon?: PluginPanelIcon | string;
   /** Live content is requested from the plugin's `panel` export. */
   dynamic?: boolean;
+  /** Mount into a host panel (e.g. "translate") as a tab instead of a standalone panel. */
+  attachTo?: string;
   sections: PluginPanelSection[];
 }
 

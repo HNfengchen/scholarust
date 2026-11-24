@@ -559,6 +559,41 @@ input:focus {
   font-size: 12px;
 }
 
+/* Structured-file lines: hanging indent — wrapped continuations start at the
+   line's own indent, never at column zero and never deeper. */
+.parsed-lines,
+.reading-line {
+  font-family: "Cascadia Code", "JetBrains Mono", "Consolas", "SF Mono", monospace;
+  color: var(--text);
+}
+
+.parsed-lines {
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+
+.reading-line {
+  font-size: 0.82em;
+}
+
+.parsed-line,
+.reading-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.parsed-line:empty::before,
+.reading-line:empty::before {
+  content: "\00a0";
+}
+
+/* Structured lines fill the available column so collapsing the sidebar widens them. */
+.parsed-body:has(.parsed-lines),
+.reading:has(.reading-line),
+.reading-article:has(.reading-line) {
+  max-width: none;
+}
+
 .html-reader {
   max-width: 800px;
   margin: 0 auto;
@@ -973,12 +1008,52 @@ input:focus {
 
 /* ===== 文档列表 ===== */
 .doc-list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 6px 8px;
   font-size: 11px;
   font-weight: 600;
   color: var(--faint);
   border-bottom: 1px solid var(--border);
   margin-bottom: 4px;
+}
+
+.batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px 6px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 4px;
+}
+
+.batch-bar .popover-check {
+  padding: 0;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.batch-count {
+  flex: 1;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.batch-bar .btn-small {
+  padding: 3px 8px;
+  white-space: nowrap;
+}
+
+.doc-item.checked {
+  background: var(--accent-soft);
+}
+
+.doc-check {
+  flex-shrink: 0;
+  margin: 0;
 }
 
 .doc-tags {
@@ -1017,6 +1092,8 @@ input:focus {
   position: fixed;
   z-index: 50;
   min-width: 168px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1529,18 +1606,49 @@ mark.search-hit {
 
 /* ===== 扩展面板 ===== */
 .extension-item {
-  padding: 10px 16px;
+  padding: 0;
   border-bottom: 1px solid var(--border);
 }
 
-.extension-head {
+.extension-summary {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  align-items: center;
   gap: 8px;
+  width: 100%;
+  padding: 10px 16px;
+  border: none;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.extension-summary:hover,
+.extension-summary:focus-visible {
+  background: var(--bg);
+}
+
+.extension-status {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+}
+
+.extension-status.off {
+  background: var(--faint);
+}
+
+.extension-status.conflict {
+  background: var(--danger);
 }
 
 .extension-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 13px;
   font-weight: 600;
   color: var(--text);
@@ -1550,6 +1658,28 @@ mark.search-hit {
   font-size: 11px;
   color: var(--faint);
   flex-shrink: 0;
+}
+
+.extension-chevron {
+  color: var(--faint);
+  font-size: 18px;
+  line-height: 1;
+  transition: transform 0.15s ease;
+}
+
+.extension-item.expanded .extension-chevron {
+  transform: rotate(90deg);
+}
+
+.extension-details {
+  display: none;
+  padding: 0 16px 12px;
+}
+
+.extension-item:hover .extension-details,
+.extension-item:focus-within .extension-details,
+.extension-item.expanded .extension-details {
+  display: block;
 }
 
 .extension-desc {
@@ -1696,6 +1826,70 @@ mark.search-hit {
   margin-bottom: 8px;
 }
 
+.plugin-dropzone {
+  padding: 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  text-align: center;
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.5;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.plugin-dropzone .extension-import-btn {
+  margin-bottom: 6px;
+}
+
+.plugin-dropzone.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.file-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  background: rgba(15, 23, 42, 0.35);
+  backdrop-filter: blur(2px);
+}
+
+.file-drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-width: 280px;
+  max-width: 80vw;
+  padding: 24px 32px;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.2);
+}
+
+.file-drop-icon {
+  color: var(--accent);
+  font-size: 28px;
+  line-height: 1;
+}
+
+.file-drop-card strong {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+
+.file-drop-card span:last-child {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .extension-notice {
   font-size: 12px;
   line-height: 1.6;
@@ -1787,6 +1981,10 @@ mark.search-hit {
   display: grid;
   gap: 16px;
   margin-bottom: 18px;
+}
+
+.panel-tabs {
+  margin: 0 0 12px;
 }
 
 .plugin-panel-body .plugin-contributions {
@@ -1973,6 +2171,21 @@ mark.search-hit {
   display: flex;
   flex-direction: column;
   padding: 16px;
+}
+
+.confirm-card {
+  max-width: 420px;
+}
+
+.confirm-message {
+  margin: 0 0 16px;
+  line-height: 1.6;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .modal-head {

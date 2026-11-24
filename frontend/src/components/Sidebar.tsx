@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import type { Collection, DocumentInfo, DocumentKind, PluginFormatFilter } from "../types";
 import { KIND_FILTERS, kindClass, kindLabel } from "../types";
+import { useConfirm } from "./ConfirmProvider";
 
 interface Props {
   documents: DocumentInfo[];
@@ -13,6 +14,7 @@ interface Props {
   onOpenFiles: () => void;
   onSelect: (doc: DocumentInfo) => void;
   onRemove: (doc: DocumentInfo) => void;
+  onRemoveMany: (docs: DocumentInfo[]) => Promise<boolean>;
   onCreateCollection: (name: string, parentId: string | null) => void;
   onRenameCollection: (id: string, name: string) => void;
   onDeleteCollection: (id: string) => void;
@@ -22,8 +24,27 @@ interface Props {
 interface MenuState {
   kind: "collection" | "row";
   id: string;
-  x: number;
-  y: number;
+  anchor: { left: number; top: number; bottom: number };
+}
+
+const MENU_MARGIN = 8;
+
+export function clampPopoverPosition(
+  anchor: { left: number; top: number; bottom: number },
+  size: { width: number; height: number },
+  viewport: { width: number; height: number },
+  margin = MENU_MARGIN,
+): { left: number; top: number } {
+  const left = Math.min(
+    Math.max(anchor.left, margin),
+    Math.max(margin, viewport.width - size.width - margin),
+  );
+  const below = anchor.bottom + 2;
+  const top =
+    below + size.height + margin <= viewport.height
+      ? below
+      : Math.max(margin, anchor.top - size.height - 2);
+  return { left, top };
 }
 
 export default function Sidebar({
@@ -36,15 +57,48 @@ export default function Sidebar({
   onOpenFiles,
   onSelect,
   onRemove,
+  onRemoveMany,
   onCreateCollection,
   onRenameCollection,
   onDeleteCollection,
   onUpdateDocMeta,
 }: Props) {
+  const confirm = useConfirm();
   const [selectedKey, setSelectedKey] = useState("all");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [menuCollectionsOpen, setMenuCollectionsOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [selection, setSelection] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    setSelection((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set(
+        Array.from(prev).filter((id) => documents.some((doc) => doc.id === id)),
+      );
+      return next.size === prev.size ? prev : next;
+    });
+  }, [documents]);
+
+  useLayoutEffect(() => {
+    if (!menu) {
+      setMenuPos(null);
+      return;
+    }
+    const element = menuRef.current;
+    if (!element) return;
+    setMenuPos(
+      clampPopoverPosition(
+        menu.anchor,
+        { width: element.offsetWidth, height: element.offsetHeight },
+        { width: window.innerWidth, height: window.innerHeight },
+      ),
+    );
+  }, [menu, menuCollectionsOpen]);
 
   const kindCounts = useMemo(() => {
     const counts = new Map<DocumentKind, number>();
@@ -134,6 +188,46 @@ export default function Sidebar({
     return "全部文档";
   }, [selectedKey, collections, pluginFormats]);
 
+  const allSelected =
+    filteredDocs.length > 0 && filteredDocs.every((doc) => selection.has(doc.id));
+
+  const toggleSelection = (id: string) => {
+    setSelection((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    setSelection((prev) => {
+      const next = new Set(prev);
+      if (filteredDocs.every((doc) => prev.has(doc.id))) {
+        for (const doc of filteredDocs) next.delete(doc.id);
+      } else {
+        for (const doc of filteredDocs) next.add(doc.id);
+      }
+      return next;
+    });
+  };
+
+  const exitBatchMode = () => {
+    setBatchMode(false);
+    setSelection(new Set());
+  };
+
+  const removeSelected = async () => {
+    const docs = filteredDocs.filter((doc) => selection.has(doc.id));
+    if (docs.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      if (await onRemoveMany(docs)) exitBatchMode();
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   const toggleExpand = (id: string) => {
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -146,12 +240,13 @@ export default function Sidebar({
   const openMenu = (event: ReactMouseEvent, kind: MenuState["kind"], id: string) => {
     event.stopPropagation();
     event.preventDefault();
-    const rect = event.currentTarget.getBoundingClientRect();
+    const buttonRect = event.currentTarget.getBoundingClientRect();
+    const row = event.currentTarget.closest(".tree-row, .doc-item") ?? event.currentTarget;
+    const rowRect = row.getBoundingClientRect();
+    const anchor = { left: buttonRect.left, top: rowRect.top, bottom: rowRect.bottom };
     setMenuCollectionsOpen(false);
     setMenu((prev) =>
-      prev && prev.kind === kind && prev.id === id
-        ? null
-        : { kind, id, x: Math.min(rect.left, window.innerWidth - 220), y: rect.bottom + 2 },
+      prev && prev.kind === kind && prev.id === id ? null : { kind, id, anchor },
     );
   };
 
@@ -176,10 +271,16 @@ export default function Sidebar({
 
   const confirmDeleteCollection = (collection: Collection) => {
     closeMenu();
-    if (window.confirm(`确定删除收藏夹「${collection.name}」吗？其中的文档不会从文库移除。`)) {
+    void (async () => {
+      const ok = await confirm({
+        title: "删除收藏夹",
+        message: `确定删除收藏夹「${collection.name}」吗？其中的文档不会从文库移除。`,
+        confirmLabel: "删除",
+      });
+      if (!ok) return;
       onDeleteCollection(collection.id);
       if (selectedKey === `col:${collection.id}`) setSelectedKey("all");
-    }
+    })();
   };
 
   const promptEditTags = (doc: DocumentInfo) => {
@@ -342,40 +443,85 @@ export default function Sidebar({
 
       <div className="doc-list">
         <div className="doc-list-header">
-          {nodeTitle} · {filteredDocs.length}
-        </div>
-        {filteredDocs.length === 0 && <div className="empty-hint">此分类下暂无文档</div>}
-        {filteredDocs.map((doc) => (
-          <div
-            key={doc.id}
-            className={`doc-item${doc.id === activeId ? " active" : ""}`}
-            onClick={() => onSelect(doc)}
-            title={doc.path}
+          <span>
+            {nodeTitle} · {filteredDocs.length}
+          </span>
+          <button
+            className="btn btn-small"
+            onClick={() => (batchMode ? exitBatchMode() : setBatchMode(true))}
+            disabled={!batchMode && filteredDocs.length === 0}
           >
-            <span className={kindClass(doc.kind)}>{kindLabel(doc.kind)}</span>
-            <span className="doc-title">{doc.title}</span>
-            <span className="doc-tags">
-              {(doc.tags ?? []).slice(0, 3).map((tag) => (
-                <span key={tag} className="tag-chip">
-                  {tag}
-                </span>
-              ))}
-            </span>
+            {batchMode ? "完成" : "批量处理"}
+          </button>
+        </div>
+        {batchMode && (
+          <div className="batch-bar">
+            <label className="popover-check">
+              <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} />
+              <span>全选</span>
+            </label>
+            <span className="batch-count">已选 {selection.size}</span>
             <button
-              className="tree-menu-btn doc-menu-btn"
-              title="文档操作"
-              onClick={(event) => openMenu(event, "row", doc.id)}
+              className="btn btn-small btn-danger"
+              onClick={() => void removeSelected()}
+              disabled={selection.size === 0 || batchBusy}
             >
-              ⋯
+              {batchBusy ? <span className="spinner" /> : `移除所选（${selection.size}）`}
             </button>
           </div>
-        ))}
+        )}
+        {filteredDocs.length === 0 && <div className="empty-hint">此分类下暂无文档</div>}
+        {filteredDocs.map((doc) => {
+          const checked = selection.has(doc.id);
+          return (
+            <div
+              key={doc.id}
+              className={`doc-item${doc.id === activeId ? " active" : ""}${
+                batchMode && checked ? " checked" : ""
+              }`}
+              onClick={() => (batchMode ? toggleSelection(doc.id) : onSelect(doc))}
+              title={doc.path}
+            >
+              {batchMode && (
+                <input
+                  type="checkbox"
+                  className="doc-check"
+                  checked={checked}
+                  onChange={() => toggleSelection(doc.id)}
+                  onClick={(event) => event.stopPropagation()}
+                />
+              )}
+              <span className={kindClass(doc.kind)}>{kindLabel(doc.kind)}</span>
+              <span className="doc-title">{doc.title}</span>
+              <span className="doc-tags">
+                {(doc.tags ?? []).slice(0, 3).map((tag) => (
+                  <span key={tag} className="tag-chip">
+                    {tag}
+                  </span>
+                ))}
+              </span>
+              {!batchMode && (
+                <button
+                  className="tree-menu-btn doc-menu-btn"
+                  title="文档操作"
+                  onClick={(event) => openMenu(event, "row", doc.id)}
+                >
+                  ⋯
+                </button>
+              )}
+            </div>
+          );
+        })}
       </div>
 
       {menu && (
         <>
           <div className="popover-backdrop" onClick={closeMenu} onContextMenu={(event) => { event.preventDefault(); closeMenu(); }} />
-          <div className="popover-menu" style={{ left: menu.x, top: menu.y }}>
+          <div
+            className="popover-menu"
+            ref={menuRef}
+            style={menuPos ? { left: menuPos.left, top: menuPos.top } : { visibility: "hidden" }}
+          >
             {menu.kind === "collection" && menuCollection && (
               <>
                 <button className="popover-item" onClick={() => promptCreateCollection(menuCollection.id)}>

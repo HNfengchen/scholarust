@@ -6,6 +6,8 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import * as api from "./api";
+import type { DragDropEvent } from "@tauri-apps/api/webview";
+import type { PhysicalPosition } from "@tauri-apps/api/dpi";
 import type Sidebar from "./components/Sidebar";
 import type Toolbar from "./components/Toolbar";
 import type ReadingView from "./components/ReadingView";
@@ -16,7 +18,13 @@ import type { DocumentStructure } from "./structure";
 let sidebar: ComponentProps<typeof Sidebar>;
 let toolbar: ComponentProps<typeof Toolbar>;
 let reading: ComponentProps<typeof ReadingView>;
+let dragHandler: ((event: { payload: DragDropEvent }) => void) | null;
 const extract = vi.fn<(docId: string) => Promise<DocumentStructure>>();
+const webview = vi.hoisted(() => ({ onDragDropEvent: vi.fn(), unlisten: vi.fn() }));
+
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({ onDragDropEvent: webview.onDragDropEvent }),
+}));
 
 vi.mock("./components/Sidebar", () => ({
   default: (props: typeof sidebar) => { sidebar = props; return null; },
@@ -41,7 +49,7 @@ vi.mock("./panels", () => ({}));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("./api", () => ({
   getLibrary: vi.fn(), listServices: vi.fn(), getSettings: vi.fn(), listPlugins: vi.fn(),
-  getContent: vi.fn(), translateText: vi.fn(), removeDocument: vi.fn(),
+  getContent: vi.fn(), translateText: vi.fn(), removeDocument: vi.fn(), openDocument: vi.fn(),
   setPluginDocument: vi.fn(async () => {}),
 }));
 
@@ -74,9 +82,13 @@ async function select(doc: DocumentInfo) {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  dragHandler = null;
+  webview.onDragDropEvent.mockImplementation(async (handler) => {
+    dragHandler = handler;
+    return webview.unlisten;
+  });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   window.localStorage.clear();
-  vi.spyOn(window, "confirm").mockReturnValue(true);
   vi.mocked(api.getLibrary).mockResolvedValue({ documents: [a, b], collections: [] });
   vi.mocked(api.listServices).mockResolvedValue([]);
   vi.mocked(api.listPlugins).mockResolvedValue([]);
@@ -159,11 +171,147 @@ describe("document-scoped translation cache", () => {
     await act(async () => { reading.onTranslateBlock(reading.structure!.blocks[0]); });
     if (location === "background") await select(b);
     await act(async () => { sidebar.onRemove(a); });
+    const remove = host.querySelector<HTMLButtonElement>(".confirm-actions .btn-danger");
+    expect(remove).not.toBeNull();
+    await act(async () => { remove!.click(); });
     expect(sidebar.activeId).toBe(location === "active" ? null : b.id);
     await act(async () => { request.resolve(result); });
     // Reopening the same ID must extract anew, not revive the deleted cache.
     await select(a);
     expect(extract.mock.calls.filter(([id]) => id === a.id)).toHaveLength(2);
     expect(reading.translations).toEqual({});
+  });
+});
+
+describe("removal confirmation", () => {
+  it("keeps the document when the confirmation is cancelled", async () => {
+    await act(async () => { sidebar.onRemove(a); });
+    const cancel = host.querySelector<HTMLButtonElement>(".confirm-actions .btn");
+    expect(host.querySelector(".confirm-card")).not.toBeNull();
+    await act(async () => { cancel!.click(); });
+    expect(api.removeDocument).not.toHaveBeenCalled();
+    expect(sidebar.documents.map((doc) => doc.id)).toEqual(["a", "b"]);
+    expect(host.querySelector(".confirm-card")).toBeNull();
+  });
+
+  it("removes the document after confirmation", async () => {
+    await act(async () => { sidebar.onRemove(a); });
+    const remove = host.querySelector<HTMLButtonElement>(".confirm-actions .btn-danger");
+    await act(async () => { remove!.click(); });
+    expect(api.removeDocument).toHaveBeenCalledWith("a");
+    expect(sidebar.documents.map((doc) => doc.id)).toEqual(["b"]);
+  });
+
+  it("cancels batch removal without touching documents", async () => {
+    let outcome = Promise.resolve(false);
+    await act(async () => { outcome = sidebar.onRemoveMany([a, b]); });
+    const cancel = host.querySelector<HTMLButtonElement>(".confirm-actions .btn");
+    expect(host.textContent).toContain("所选 2 个文档");
+    await act(async () => {
+      cancel!.click();
+      expect(await outcome).toBe(false);
+    });
+    expect(api.removeDocument).not.toHaveBeenCalled();
+    expect(sidebar.documents.map((doc) => doc.id)).toEqual(["a", "b"]);
+  });
+
+  it("removes every selected document after confirmation", async () => {
+    let outcome = Promise.resolve(false);
+    await act(async () => { outcome = sidebar.onRemoveMany([a, b]); });
+    const remove = host.querySelector<HTMLButtonElement>(".confirm-actions .btn-danger");
+    await act(async () => {
+      remove!.click();
+      expect(await outcome).toBe(true);
+    });
+    expect(vi.mocked(api.removeDocument).mock.calls.map(([id]) => id)).toEqual(["a", "b"]);
+    expect(sidebar.documents).toEqual([]);
+  });
+});
+
+describe("document drag and drop", () => {
+  it("opens dropped documents and displays the last one", async () => {
+    const c = doc("c");
+    const d = doc("d");
+    vi.mocked(api.openDocument).mockImplementation(async (path) =>
+      path.toLowerCase().endsWith(".pdf") ? c : d,
+    );
+
+    await act(async () => {
+      dragHandler!({
+        payload: {
+          type: "drop",
+          paths: ["C:/library/c.pdf", "C:/library/d.epub"],
+          position: { x: 20, y: 20 } as PhysicalPosition,
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(vi.mocked(api.openDocument).mock.calls.map(([path]) => path)).toEqual([
+      "C:/library/c.pdf",
+      "C:/library/d.epub",
+    ]);
+    expect(sidebar.documents.map((item) => item.id)).toEqual(["a", "b", "c", "d"]);
+    expect(sidebar.activeId).toBe("d");
+  });
+
+  it("imports documents through the DOM fallback while ignoring plugin packages", async () => {
+    const c = doc("c");
+    vi.mocked(api.openDocument).mockResolvedValue(c);
+    const documentFile = new File(["pdf"], "paper.pdf", { type: "application/pdf" });
+    Object.defineProperty(documentFile, "path", { value: "C:/library/paper.pdf" });
+    const pluginFile = new File(["zip"], "pkg.zip", { type: "application/zip" });
+    Object.defineProperty(pluginFile, "path", { value: "C:/plugins/pkg.zip" });
+    const enter = new Event("dragenter", { bubbles: true, cancelable: true });
+    Object.defineProperty(enter, "dataTransfer", {
+      value: { types: ["Files"], items: [{ kind: "file", getAsFile: () => pluginFile }] },
+    });
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", {
+      value: { files: [documentFile, pluginFile], types: ["Files"] },
+    });
+
+    await act(async () => {
+      host.querySelector(".app")!.dispatchEvent(enter);
+    });
+    expect(host.querySelector(".file-drop-overlay")).toBeNull();
+
+    await act(async () => {
+      host.querySelector(".app")!.dispatchEvent(drop);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(api.openDocument).toHaveBeenCalledTimes(1);
+    expect(api.openDocument).toHaveBeenCalledWith("C:/library/paper.pdf");
+    expect(sidebar.documents.map((item) => item.id)).toEqual(["a", "b", "c"]);
+    expect(sidebar.activeId).toBe("c");
+  });
+
+  it("shows a drop hint for documents and ignores plugin packages", async () => {
+    await act(async () => {
+      dragHandler!({
+        payload: {
+          type: "enter",
+          paths: ["C:/library/c.pdf"],
+          position: { x: 20, y: 20 } as PhysicalPosition,
+        },
+      });
+    });
+    expect(host.querySelector(".file-drop-overlay")?.textContent).toContain("松开以打开文档");
+
+    await act(async () => {
+      dragHandler!({ payload: { type: "leave" } });
+      dragHandler!({
+        payload: {
+          type: "drop",
+          paths: ["C:/plugins/pkg.zip"],
+          position: { x: 20, y: 20 } as PhysicalPosition,
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(host.querySelector(".file-drop-overlay")).toBeNull();
+    expect(api.openDocument).not.toHaveBeenCalled();
   });
 });

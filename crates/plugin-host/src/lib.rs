@@ -20,7 +20,7 @@ pub use runtime::{
 
 /// The host API version this build understands. Manifests without
 /// `apiVersion` are treated as version 1, so existing plugins keep loading.
-pub const HOST_API_VERSION: u32 = 3;
+pub const HOST_API_VERSION: u32 = 4;
 const MAX_HTTP_HOSTS: usize = 32;
 const MAX_PANELS: usize = 8;
 const MAX_PANEL_SECTIONS: usize = 32;
@@ -105,6 +105,14 @@ impl Default for PanelFieldKind {
     }
 }
 
+/// Host-handled form behaviors: submitting runs the app's translation
+/// pipeline instead of the plugin's `action` export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PanelFormBehavior {
+    Translate,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelFormOption {
@@ -158,7 +166,7 @@ pub struct PanelChartSeries {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum PanelSection {
     Paragraph {
         text: String,
@@ -173,12 +181,15 @@ pub enum PanelSection {
     Actions {
         items: Vec<PanelActionItem>,
     },
-    /// Editable fields; submitting calls `action` with the field values.
+    /// Editable fields; submitting calls `action` with the field values,
+    /// unless `behavior` delegates the submit to the host.
     Form {
         id: String,
         #[serde(default)]
         submit_label: String,
         fields: Vec<PanelFormField>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        behavior: Option<PanelFormBehavior>,
     },
     /// Invariants: every series has exactly `labels.len()` finite values.
     Chart {
@@ -192,7 +203,10 @@ pub enum PanelSection {
 
 impl PanelSection {
     fn is_interactive(&self) -> bool {
-        matches!(self, Self::Actions { .. } | Self::Form { .. })
+        matches!(
+            self,
+            Self::Actions { .. } | Self::Form { behavior: None, .. }
+        )
     }
 
     fn text_len(&self) -> usize {
@@ -204,7 +218,7 @@ impl PanelSection {
                 .iter()
                 .map(|item| item.id.len() + item.label.len())
                 .sum(),
-            Self::Form { id, submit_label, fields } => {
+            Self::Form { id, submit_label, fields, .. } => {
                 id.len()
                     + submit_label.len()
                     + fields
@@ -241,6 +255,9 @@ pub struct PanelActionResponse {
 
 const PANEL_ICONS: [&str; 6] = ["info", "list", "table", "book", "notes", "sparkle"];
 
+/// Host panels that plugin contributions may mount into as tabs.
+const HOST_PANELS: [&str; 1] = ["translate"];
+
 fn default_panel_icon() -> String {
     "info".into()
 }
@@ -258,6 +275,10 @@ pub struct PanelContribution {
     /// instead of rendering the static `sections` below.
     #[serde(default)]
     pub dynamic: bool,
+    /// Host panel this contribution mounts into as a tab (e.g. "translate")
+    /// instead of becoming a standalone right-pane panel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach_to: Option<String>,
     #[serde(default)]
     pub sections: Vec<PanelSection>,
 }
@@ -302,6 +323,12 @@ pub struct ParsedBlock {
     pub kind: String,
     pub text: String,
     pub level: u32,
+    /// Syntax spans for `line` blocks: coloured bracket pairs, depth-tinted
+    /// keys and typed values. Empty means render `text` unstyled.
+    pub spans: Vec<ParsedSpan>,
+    /// Leading indent in monospace columns for `line` blocks. The reader wraps
+    /// long lines at this indent (hanging indent), never at column zero.
+    pub indent: u32,
     /// `data:image/...;base64,...` payload for `figure` blocks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
@@ -315,7 +342,7 @@ const MAX_PARSER_TITLE_BYTES: usize = 500;
 const MAX_PARSER_NOTICE_BYTES: usize = 4096;
 const MAX_PARSER_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PARSER_IMAGE_TOTAL: usize = 16 * 1024 * 1024;
-const PARSED_BLOCK_KINDS: [&str; 10] = [
+const PARSED_BLOCK_KINDS: [&str; 11] = [
     "title",
     "heading",
     "abstract",
@@ -326,7 +353,27 @@ const PARSED_BLOCK_KINDS: [&str; 10] = [
     "caption",
     "meta",
     "figure",
+    "line",
 ];
+/// Deepest indent a `line` block may claim, in monospace columns.
+pub const MAX_PARSED_INDENT: u32 = 64;
+/// Deepest nesting depth a syntax span may claim.
+pub const MAX_PARSED_SPAN_DEPTH: u32 = 64;
+/// Most syntax spans a single block may carry.
+pub const MAX_PARSED_SPANS: usize = 1024;
+pub const PARSED_SPAN_KINDS: [&str; 10] = [
+    "bracket", "key", "string", "number", "boolean", "null", "punct", "comment", "tag", "plain",
+];
+
+/// One coloured run of a `line` block. Concatenating all span texts must
+/// reproduce the block text exactly.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedSpan {
+    pub text: String,
+    pub kind: String,
+    pub depth: u32,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -399,6 +446,25 @@ impl LoadedPanel {
             .any(|panel| panel.id == panel_id)
     }
 
+    /// The static host-handled translate form targeted by an action, if any.
+    /// The host runs the translation pipeline itself for these forms.
+    pub fn translate_form(&self, panel_id: &str, form_id: &str) -> Option<PanelSection> {
+        self.info
+            .contributes
+            .panels
+            .iter()
+            .find(|panel| panel.id == panel_id)?
+            .sections
+            .iter()
+            .find(|section| {
+                matches!(
+                    section,
+                    PanelSection::Form { id, behavior: Some(PanelFormBehavior::Translate), .. } if id == form_id
+                )
+            })
+            .cloned()
+    }
+
     /// Ask the plugin for a panel's sections. The plugin may use any L2
     /// capability it declared; the host only validates the response shape.
     pub async fn sections(&self, panel_id: &str) -> anyhow::Result<Vec<PanelSection>> {
@@ -417,6 +483,13 @@ impl LoadedPanel {
         }
         let raw: RawPanel = serde_json::from_slice(&output).context("动态面板返回了无效 JSON")?;
         validate_sections(&raw.sections)?;
+        anyhow::ensure!(
+            !raw
+                .sections
+                .iter()
+                .any(|section| matches!(section, PanelSection::Form { behavior: Some(_), .. })),
+            "动态面板不支持 translate 行为表单"
+        );
         Ok(raw.sections)
     }
 
@@ -706,11 +779,44 @@ fn parsed_from_output(output: &[u8]) -> anyhow::Result<ParsedDocument> {
         }
         total += block.text.len();
         anyhow::ensure!(total <= MAX_PARSER_TEXT_BYTES, "解析插件返回的文本过多");
+        anyhow::ensure!(
+            block.indent <= MAX_PARSED_INDENT,
+            "解析插件返回的缩进过深: {}",
+            block.indent
+        );
+        anyhow::ensure!(
+            block.spans.len() <= MAX_PARSED_SPANS,
+            "解析插件返回的着色分段过多"
+        );
+        let mut joined = String::new();
+        for span in &block.spans {
+            anyhow::ensure!(
+                PARSED_SPAN_KINDS.contains(&span.kind.as_str()),
+                "解析插件返回了未知着色类型: {}",
+                span.kind
+            );
+            anyhow::ensure!(
+                span.depth <= MAX_PARSED_SPAN_DEPTH,
+                "解析插件返回的着色层级过深: {}",
+                span.depth
+            );
+            joined.push_str(&span.text);
+        }
+        anyhow::ensure!(
+            block.spans.is_empty() || joined == block.text,
+            "着色分段拼接后与块文本不一致"
+        );
         blocks.push(ParsedBlock {
             id: index as u32,
             kind,
             text: block.text,
             level: block.level.min(6),
+            spans: block
+                .spans
+                .into_iter()
+                .map(|span| ParsedSpan { text: span.text, kind: span.kind, depth: span.depth })
+                .collect(),
+            indent: block.indent,
             image: block.image,
         });
     }
@@ -742,7 +848,22 @@ struct RawBlock {
     #[serde(default)]
     level: u32,
     #[serde(default)]
+    spans: Vec<RawSpan>,
+    #[serde(default)]
+    indent: u32,
+    #[serde(default)]
     image: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSpan {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    depth: u32,
 }
 
 impl PluginInfo {
@@ -1226,6 +1347,26 @@ fn validate_manifest(manifest: &PluginManifest) -> anyhow::Result<()> {
         if panel.description.len() > 500 || panel.sections.len() > MAX_PANEL_SECTIONS {
             anyhow::bail!("panel content is too large");
         }
+        if let Some(host) = &panel.attach_to {
+            if manifest.api_version < 4 {
+                anyhow::bail!("attachTo requires apiVersion 4");
+            }
+            if !HOST_PANELS.contains(&host.as_str()) {
+                anyhow::bail!("unknown attachTo host panel: {host}");
+            }
+        }
+        if panel
+            .sections
+            .iter()
+            .any(|section| matches!(section, PanelSection::Form { behavior: Some(_), .. }))
+        {
+            if manifest.api_version < 4 {
+                anyhow::bail!("form behavior requires apiVersion 4");
+            }
+            if panel.dynamic {
+                anyhow::bail!("translate behavior forms are only supported in static panels");
+            }
+        }
         validate_sections(&panel.sections)?;
     }
     let interactive = manifest
@@ -1271,8 +1412,15 @@ fn validate_sections(sections: &[PanelSection]) -> anyhow::Result<()> {
                 }
             }
             PanelSection::Actions { items } => validate_actions(items)?,
-            PanelSection::Form { id, submit_label, fields } => {
-                validate_form(id, submit_label, fields)?
+            PanelSection::Form { id, submit_label, fields, behavior } => {
+                validate_form(id, submit_label, fields)?;
+                if behavior.is_some()
+                    && !fields
+                        .iter()
+                        .any(|field| matches!(field.kind, PanelFieldKind::Text | PanelFieldKind::Textarea))
+                {
+                    anyhow::bail!("a translate form needs a text or textarea field");
+                }
             }
             PanelSection::Chart { labels, series, .. } => validate_chart(labels, series)?,
         }
@@ -1889,6 +2037,21 @@ mod tests {
     }
 
     #[test]
+    fn form_submit_label_round_trips_camel_case() {
+        let form: PanelSection = serde_json::from_value(serde_json::json!({
+            "type": "form", "id": "f", "submitLabel": "保存",
+            "fields": [{ "id": "name", "label": "名称" }]
+        }))
+        .unwrap();
+        match &form {
+            PanelSection::Form { submit_label, .. } => assert_eq!(submit_label, "保存"),
+            other => panic!("expected form, got {other:?}"),
+        }
+        let json = serde_json::to_value(&form).unwrap();
+        assert_eq!(json["submitLabel"], "保存");
+    }
+
+    #[test]
     fn interactive_sections_reject_bad_shapes() {
         let bad = |value: serde_json::Value| -> PanelSection {
             serde_json::from_value(value).unwrap()
@@ -2081,7 +2244,8 @@ mod tests {
             ))
             .unwrap()
         };
-        assert!(validate_manifest(&base(r#","apiVersion":4"#)).is_err());
+        assert!(validate_manifest(&base(r#","apiVersion":5"#)).is_err());
+        assert!(validate_manifest(&base(r#","apiVersion":4"#)).is_ok());
         assert!(validate_manifest(&base(r#","apiVersion":0"#)).is_err());
         assert!(validate_manifest(&base(r#","kind":"theme""#)).is_err());
         for host in ["*", "localhost", "127.0.0.1", "10.0.0.8", "192.168.1.2", "172.16.3.4"] {
@@ -2394,6 +2558,65 @@ mod tests {
     }
 
     #[test]
+    fn parser_output_line_blocks_carry_indent_and_old_payloads_default_to_zero() {
+        let parsed = parsed_from_output(
+            br#"{"blocks":[{"kind":"line","text":"\"key\": {","indent":2},{"kind":"line","text":"\"a\": 1","indent":4}]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.blocks[0].kind, "line");
+        assert_eq!(parsed.blocks[0].indent, 2);
+        assert_eq!(parsed.blocks[1].indent, 4);
+
+        let legacy = parsed_from_output(br#"{"blocks":[{"kind":"paragraph","text":"x"}]}"#).unwrap();
+        assert_eq!(legacy.blocks[0].indent, 0);
+
+        let deep = parsed_from_output(
+            format!(r#"{{"blocks":[{{"kind":"line","text":"x","indent":{}}}]}}"#, MAX_PARSED_INDENT)
+                .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(deep.blocks[0].indent, MAX_PARSED_INDENT);
+        assert!(parsed_from_output(
+            format!(r#"{{"blocks":[{{"kind":"line","text":"x","indent":{}}}]}}"#, MAX_PARSED_INDENT + 1)
+                .as_bytes()
+        )
+        .is_err());
+        assert!(parsed_from_output(br#"{"blocks":[{"kind":"struct","text":"x"}]}"#).is_err());
+    }
+
+    #[test]
+    fn parser_output_spans_default_empty_and_validate_kind_depth_and_join() {
+        let parsed = parsed_from_output(
+            br#"{"blocks":[{"kind":"line","text":"\"a\": [","spans":[{"text":"\"a\"","kind":"key","depth":1},{"text":": ","kind":"punct","depth":1},{"text":"[","kind":"bracket","depth":1}]},{"kind":"line","text":"plain"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.blocks[0].spans.len(), 3);
+        assert_eq!(parsed.blocks[0].spans[0].kind, "key");
+        assert_eq!(parsed.blocks[0].spans[2].depth, 1);
+        assert!(parsed.blocks[1].spans.is_empty());
+
+        let legacy = parsed_from_output(br#"{"blocks":[{"kind":"paragraph","text":"x"}]}"#).unwrap();
+        assert!(legacy.blocks[0].spans.is_empty());
+
+        assert!(parsed_from_output(
+            br#"{"blocks":[{"kind":"line","text":"ab","spans":[{"text":"a","kind":"key","depth":0}]}]}"#
+        )
+        .is_err());
+        assert!(parsed_from_output(
+            br#"{"blocks":[{"kind":"line","text":"a","spans":[{"text":"a","kind":"rainbow","depth":0}]}]}"#
+        )
+        .is_err());
+        assert!(parsed_from_output(
+            format!(
+                r#"{{"blocks":[{{"kind":"line","text":"a","spans":[{{"text":"a","kind":"key","depth":{}}}]}}]}}"#,
+                MAX_PARSED_SPAN_DEPTH + 1
+            )
+            .as_bytes()
+        )
+        .is_err());
+    }
+
+    #[test]
     fn preview_reports_versions_digest_and_extension_conflicts() {
         let tmp = TempDir::new("preview");
         let plugins_dir = tmp.path().join("plugins");
@@ -2500,5 +2723,110 @@ mod tests {
         );
         let error = PluginHost::install_zip(&zip_path, &tmp.path().join("plugins2")).unwrap_err();
         assert!(error.to_string().contains("panel"));
+    }
+
+    fn translate_tab_manifest(api_version: u32) -> PluginManifest {
+        serde_json::from_value(serde_json::json!({
+            "name": "文本翻译",
+            "version": "0.1.0",
+            "entry": "x.wasm",
+            "apiVersion": api_version,
+            "kind": "panel",
+            "contributes": {
+                "panels": [{
+                    "id": "text-translate",
+                    "title": "文本翻译",
+                    "attachTo": "translate",
+                    "sections": [{
+                        "type": "form",
+                        "id": "translate",
+                        "behavior": "translate",
+                        "fields": [{ "id": "text", "label": "原文", "kind": "textarea" }]
+                    }]
+                }]
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn attach_to_and_translate_behavior_require_api_version_4() {
+        let error = validate_manifest(&translate_tab_manifest(3)).unwrap_err();
+        assert!(error.to_string().contains("apiVersion 4"), "{error}");
+        assert!(validate_manifest(&translate_tab_manifest(4)).is_ok());
+    }
+
+    #[test]
+    fn attach_to_rejects_unknown_host_panel() {
+        let mut manifest = translate_tab_manifest(4);
+        manifest.contributes.panels[0].attach_to = Some("notes".into());
+        let error = validate_manifest(&manifest).unwrap_err();
+        assert!(error.to_string().contains("attachTo"), "{error}");
+    }
+
+    #[test]
+    fn translate_behavior_requires_text_field() {
+        let mut manifest = translate_tab_manifest(4);
+        manifest.contributes.panels[0].sections = vec![PanelSection::Form {
+            id: "translate".into(),
+            submit_label: String::new(),
+            fields: vec![PanelFormField {
+                id: "n".into(),
+                label: "数量".into(),
+                kind: PanelFieldKind::Number,
+                placeholder: String::new(),
+                value: None,
+                options: vec![],
+                required: false,
+                min: None,
+                max: None,
+            }],
+            behavior: Some(PanelFormBehavior::Translate),
+        }];
+        let error = validate_manifest(&manifest).unwrap_err();
+        assert!(error.to_string().contains("text or textarea"), "{error}");
+    }
+
+    #[test]
+    fn translate_behavior_rejected_in_dynamic_panel() {
+        let mut manifest = translate_tab_manifest(4);
+        manifest.contributes.panels[0].dynamic = true;
+        let error = validate_manifest(&manifest).unwrap_err();
+        assert!(error.to_string().contains("static"), "{error}");
+    }
+
+    #[test]
+    fn translate_form_needs_no_action_export_and_is_found_by_host() {
+        let tmp = TempDir::new("translate-tab");
+        let zip_path = tmp.path().join("pkg.zip");
+        let manifest = serde_json::to_string(&translate_tab_manifest(4)).unwrap();
+        write_zip(
+            &zip_path,
+            &[("plugin.json", manifest.as_bytes()), ("x.wasm", EMPTY_WASM)],
+        );
+        let plugins_dir = tmp.path().join("plugins");
+        let info = PluginHost::install_zip(&zip_path, &plugins_dir).unwrap();
+        let loaded =
+            PluginHost::load_plugin(&plugins_dir.join(&info.name), empty_doc_context()).unwrap();
+        assert!(loaded.service.is_none());
+        let panel = loaded.panel.expect("panel runtime");
+        assert!(panel.translate_form("text-translate", "translate").is_some());
+        assert!(panel.translate_form("text-translate", "other").is_none());
+        assert!(panel.translate_form("missing", "translate").is_none());
+    }
+
+    #[test]
+    fn bundled_text_translate_plugin_mounts_as_tab_not_service() {
+        let zip = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/text-translate.zip");
+        assert!(zip.is_file(), "bundled text-translate plugin is missing: {}", zip.display());
+        let tmp = TempDir::new("bundled-text-translate");
+        let plugins_dir = tmp.path().join("plugins");
+        let info = PluginHost::install_zip(&zip, &plugins_dir).unwrap();
+        assert_eq!(info.kind, PluginKind::Panel);
+        assert_eq!(info.contributes.panels[0].attach_to.as_deref(), Some("translate"));
+        let host = PluginHost::load_dir(&plugins_dir);
+        assert!(host.services.is_empty());
+        assert_eq!(host.panels.len(), 1);
+        assert!(host.panels[0].translate_form("text-translate", "translate").is_some());
     }
 }

@@ -132,4 +132,66 @@ describe("plugin parser reader", () => {
     expect(props.onError).toHaveBeenCalledWith(expect.stringContaining("bad format"));
     expect(host.textContent).toContain("插件解析失败");
   });
+
+  it("renders structured lines with per-line hanging indent instead of a raw pre", async () => {
+    vi.mocked(api.parseDocument).mockResolvedValue({
+      title: "data",
+      notice: null,
+      blocks: [
+        { id: 0, kind: "line", text: "{", level: 0, indent: 0 },
+        { id: 1, kind: "line", text: "\"a\": [", level: 0, indent: 2 },
+        { id: 2, kind: "line", text: "\"very long value\"", level: 0, indent: 4 },
+      ],
+    });
+    await render();
+    const lines = host.querySelectorAll(".parsed-line");
+    expect(lines).toHaveLength(3);
+    expect((lines[2] as HTMLDivElement).style.paddingLeft).toBe("4ch");
+    expect(lines[2].textContent).toBe("\"very long value\"");
+    expect(host.querySelector("pre")).toBeNull();
+    const structure = await props.readingStructureRef.current!();
+    expect(structure.blocks[2].indent).toBe(4);
+  });
+
+  it("keeps the raw pre for non-line plugin blocks", async () => {
+    await render();
+    expect(host.querySelector("pre.parsed-text")?.textContent).toContain("Body text");
+    expect(host.querySelectorAll(".parsed-line")).toHaveLength(0);
+  });
+
+  it("colours matching bracket pairs alike and keys by level, without a legend", async () => {
+    vi.mocked(api.parseDocument).mockResolvedValue({
+      title: "data",
+      notice: null,
+      blocks: [
+        { id: 0, kind: "line", text: "{", level: 0, indent: 0, spans: [{ text: "{", kind: "bracket", depth: 0 }] },
+        {
+          id: 1, kind: "line", text: "\"a\": [", level: 0, indent: 2,
+          spans: [
+            { text: "\"a\"", kind: "key", depth: 1 },
+            { text: ": ", kind: "punct", depth: 1 },
+            { text: "[", kind: "bracket", depth: 1 },
+          ],
+        },
+        { id: 2, kind: "line", text: "1", level: 0, indent: 4, spans: [{ text: "1", kind: "number", depth: 2 }] },
+        { id: 3, kind: "line", text: "]", level: 0, indent: 2, spans: [{ text: "]", kind: "bracket", depth: 1 }] },
+        { id: 4, kind: "line", text: "}", level: 0, indent: 0, spans: [{ text: "}", kind: "bracket", depth: 0 }] },
+      ],
+    });
+    await render();
+    const color = (el: Element | null | undefined) => (el as HTMLElement | null)?.style.color ?? "";
+    const lines = host.querySelectorAll(".parsed-line");
+    expect(lines).toHaveLength(5);
+    expect(lines[1].textContent).toBe("\"a\": [");
+    expect(color(lines[1].lastElementChild)).toBe(color(lines[3].firstElementChild));
+    expect(color(lines[0].firstElementChild)).toBe(color(lines[4].firstElementChild));
+    expect(color(lines[1].firstElementChild)).toBe(color(lines[1].lastElementChild));
+    expect(color(lines[0].firstElementChild)).not.toBe(color(lines[1].firstElementChild));
+    expect(color(lines[2].firstElementChild)).not.toBe(color(lines[0].firstElementChild));
+    expect((lines[1].firstElementChild as HTMLElement).style.fontWeight).toBe("600");
+    expect(host.querySelector(".syntax-legend")).toBeNull();
+    const structure = await props.readingStructureRef.current!();
+    expect(structure.blocks[1].spans?.[0].kind).toBe("key");
+    expect(structure.blocks[2].spans?.[0].depth).toBe(2);
+  });
 });

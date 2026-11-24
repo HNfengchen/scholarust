@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
 import * as api from "../api";
 import type { DocumentStructure, ReadingStructureExtractor, StructuredBlock, StructureExtractor } from "../structure";
-import type { BlockKind } from "../structure";
+import type { BlockKind, BlockSpan } from "../structure";
 import type { OutlineExtractor, OutlineEntry } from "../outline";
 import type { ParagraphExtractor } from "../types";
+import { LineSpans } from "../syntax";
 
 interface Props {
   docId: string;
@@ -26,6 +27,8 @@ function toStructure(parsed: api.ParsedDocumentPayload): DocumentStructure {
       text: block.text,
       page: null,
       level: block.level,
+      spans: block.spans as BlockSpan[] | undefined,
+      indent: block.indent ?? 0,
       image: block.image,
       caption: block.kind === "figure" ? block.text : undefined,
     })),
@@ -56,6 +59,7 @@ export default function ParsedReader({
   const cacheRef = useRef(new Map<string, Promise<DocumentStructure>>());
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [rawText, setRawText] = useState("");
+  const [lines, setLines] = useState<StructuredBlock[]>([]);
   const [figures, setFigures] = useState<{ src: string; caption: string }[]>([]);
   const [message, setMessage] = useState("");
 
@@ -106,6 +110,7 @@ export default function ParsedReader({
             .filter(Boolean)
             .join("\n\n"),
         );
+        setLines(structure.blocks.filter((block) => block.kind !== "figure"));
       },
       (error) => {
         if (cancelled) return;
@@ -138,7 +143,23 @@ export default function ParsedReader({
               {figure.caption && <figcaption>{figure.caption}</figcaption>}
             </figure>
           ))}
-          {rawText && <pre className="raw-text parsed-text">{rawText}</pre>}
+          {lines.some((block) => block.kind === "line") ? (
+            <>
+              <div className="parsed-lines">
+                {lines.map((block) => (
+                  <div
+                    key={block.id}
+                    className="parsed-line"
+                    style={{ paddingLeft: `${block.indent ?? 0}ch` }}
+                  >
+                    <LineSpans spans={block.spans} text={block.text} />
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            rawText && <pre className="raw-text parsed-text">{rawText}</pre>
+          )}
         </div>
       )}
     </div>

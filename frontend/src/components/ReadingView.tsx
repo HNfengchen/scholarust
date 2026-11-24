@@ -8,6 +8,7 @@ import {
   clampFontSize,
   nextFontSize,
 } from "./readingSettings";
+import { LineSpans } from "../syntax";
 
 const FONT_SIZE_KEY = "scholarust.reading.fontSize";
 const SHOW_TRANSLATION_KEY = "scholarust.reading.showTranslation";
@@ -66,6 +67,13 @@ const ReadingBlock = memo(function ReadingBlock({ block, translation, showTransl
     <h1 className="reading-text">{block.text}</h1>
   ) : block.kind === "heading" ? (
     block.level <= 1 ? <h2 className="reading-text">{block.text}</h2> : <h3 className="reading-text">{block.text}</h3>
+  ) : block.kind === "line" ? (
+    <div
+      className="reading-text reading-line"
+      style={{ paddingLeft: `${block.indent ?? 0}ch` }}
+    >
+      <LineSpans spans={block.spans} text={block.text} />
+    </div>
   ) : <p className="reading-text">{block.text}</p>;
   return (
     <div className={`reading-block reading-translatable reading-kind-${block.kind}`} data-block-id={block.id}>

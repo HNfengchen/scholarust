@@ -52,4 +52,46 @@ describe("reading content", () => {
     await act(async () => (host.querySelector(".reading-error button") as HTMLButtonElement).click());
     expect(props.onTranslateBlock).toHaveBeenCalledTimes(2);
   });
+
+  it("renders structured lines with hanging indent and no per-line translate button", async () => {
+    props.structure!.blocks = [
+      { id: 1, kind: "line", text: "\"key\": {", page: null, level: 0, indent: 0 },
+      { id: 2, kind: "line", text: "\"long\": \"value\"", page: null, level: 0, indent: 4 },
+      { id: 3, kind: "line", text: "", page: null, level: 0, indent: 0 },
+    ];
+    await render();
+    const lines = host.querySelectorAll(".reading-line");
+    expect(lines).toHaveLength(3);
+    expect((lines[1] as HTMLDivElement).style.paddingLeft).toBe("4ch");
+    expect((lines[0] as HTMLDivElement).style.paddingLeft).toBe("0ch");
+    expect(host.querySelectorAll(".block-translate-btn")).toHaveLength(0);
+    expect((host.querySelector(".reading-toolbar-actions .btn-primary") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("colours matching bracket pairs alike in reading mode without a legend", async () => {
+    props.structure!.blocks = [
+      { id: 1, kind: "line", text: "{", page: null, level: 0, indent: 0, spans: [{ text: "{", kind: "bracket", depth: 0 }] },
+      {
+        id: 2, kind: "line", text: "\"a\": [", page: null, level: 0, indent: 2,
+        spans: [
+          { text: "\"a\"", kind: "key", depth: 1 },
+          { text: ": ", kind: "punct", depth: 1 },
+          { text: "[", kind: "bracket", depth: 1 },
+        ],
+      },
+      { id: 3, kind: "line", text: "true", page: null, level: 0, indent: 4, spans: [{ text: "true", kind: "boolean", depth: 2 }] },
+      { id: 4, kind: "line", text: "]", page: null, level: 0, indent: 2, spans: [{ text: "]", kind: "bracket", depth: 1 }] },
+      { id: 5, kind: "line", text: "}", page: null, level: 0, indent: 0, spans: [{ text: "}", kind: "bracket", depth: 0 }] },
+    ];
+    await render();
+    const color = (el: Element | null | undefined) => (el as HTMLElement | null)?.style.color ?? "";
+    const lines = host.querySelectorAll(".reading-line");
+    expect(lines).toHaveLength(5);
+    expect(color(lines[1].lastElementChild)).toBe(color(lines[3].firstElementChild));
+    expect(color(lines[0].firstElementChild)).toBe(color(lines[4].firstElementChild));
+    expect(color(lines[1].firstElementChild)).toBe(color(lines[1].lastElementChild));
+    expect(color(lines[0].firstElementChild)).not.toBe(color(lines[1].firstElementChild));
+    expect(color(lines[2].firstElementChild)).not.toBe(color(lines[1].firstElementChild));
+    expect(host.querySelector(".syntax-legend")).toBeNull();
+  });
 });

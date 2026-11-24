@@ -1,8 +1,9 @@
 use crate::state::{AppState, Settings};
 use scholarust_core::{markdown, DocumentInfo, DocumentKind};
 use scholarust_plugin_host::{
-    claims_magic, DocSnapshot, LoadedParser, PanelActionResponse, PanelSection, ParsedDocument,
-    ParserContribution, PluginHost, PluginInfo, PluginPreview, MAX_DOC_BLOCKS, MAX_DOC_TEXT_BYTES,
+    claims_magic, DocSnapshot, LoadedParser, PanelActionResponse, PanelFieldKind, PanelKeyValue,
+    PanelScalar, PanelSection, ParsedDocument, ParserContribution, PluginHost, PluginInfo,
+    PluginPreview, MAX_DOC_BLOCKS, MAX_DOC_TEXT_BYTES,
 };
 use scholarust_translate::{ServiceInfo, TranslateResult};
 use serde::{Deserialize, Serialize};
@@ -342,10 +343,87 @@ pub async fn plugin_panel_action(
             .cloned()
     }
     .ok_or_else(|| format!("插件「{name}」未启用"))?;
+    if let Some(form) = panel.translate_form(&panel_id, &action_id) {
+        return translate_form_action(state.inner(), form, values)
+            .await
+            .map_err(err);
+    }
     panel
         .action(&panel_id, &action_id, values)
         .await
         .map_err(err)
+}
+
+/// Host-handled translate form: run the same pipeline as selection translation
+/// (primary service + middleware) and answer with the echoed form, the result
+/// and meta info — all declarative sections, never plugin HTML.
+async fn translate_form_action(
+    state: &AppState,
+    form: PanelSection,
+    values: Option<serde_json::Value>,
+) -> anyhow::Result<PanelActionResponse> {
+    let PanelSection::Form { id, submit_label, mut fields, behavior } = form else {
+        anyhow::bail!("expected a translate form");
+    };
+    let text_id = fields
+        .iter()
+        .find(|field| matches!(field.kind, PanelFieldKind::Text | PanelFieldKind::Textarea))
+        .map(|field| field.id.clone())
+        .ok_or_else(|| anyhow::anyhow!("translate form has no text field"))?;
+    let values = values.unwrap_or_else(|| serde_json::json!({}));
+    let text = values
+        .get(&text_id)
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if text.is_empty() {
+        return Ok(PanelActionResponse {
+            sections: None,
+            notice: Some("请输入要翻译的文本".into()),
+        });
+    }
+    let settings = state.settings.read().await.clone();
+    let result = state
+        .registry
+        .read()
+        .await
+        .translate_one(text.clone(), Some(&settings.service), &settings.target_lang)
+        .await;
+    let result = apply_middlewares(state, vec![result], &settings.target_lang)
+        .await
+        .remove(0);
+    let service_name = state
+        .registry
+        .read()
+        .await
+        .list()
+        .into_iter()
+        .find(|service| service.id == settings.service)
+        .map(|service| service.name)
+        .unwrap_or_else(|| settings.service.clone());
+    for field in &mut fields {
+        if field.id == text_id {
+            field.value = Some(PanelScalar::Text(text.clone()));
+        }
+    }
+    let body = match &result.error {
+        Some(error) => format!("翻译失败：{error}"),
+        None => result.result.clone(),
+    };
+    Ok(PanelActionResponse {
+        sections: Some(vec![
+            PanelSection::Form { id, submit_label, fields, behavior },
+            PanelSection::Paragraph { text: body },
+            PanelSection::KeyValue {
+                items: vec![
+                    PanelKeyValue { key: "服务".into(), value: service_name },
+                    PanelKeyValue { key: "目标语言".into(), value: settings.target_lang.clone() },
+                ],
+            },
+        ]),
+        notice: None,
+    })
 }
 
 #[tauri::command]
@@ -814,6 +892,11 @@ pub async fn read_document_image(
 #[cfg(test)]
 mod tests {
     use super::resolve_document_image_path;
+    use super::*;
+    use async_trait::async_trait;
+    use scholarust_plugin_host::{empty_doc_context, PluginHost};
+    use scholarust_translate::{ServiceRegistry, TranslateService};
+    use std::sync::Arc;
 
     #[test]
     fn resolve_document_image_path_accepts_child() {
@@ -835,5 +918,114 @@ mod tests {
         let err = resolve_document_image_path(&doc_dir, "../secret.png").unwrap_err();
         assert!(err.contains("escapes"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    struct MockService;
+
+    #[async_trait]
+    impl TranslateService for MockService {
+        fn id(&self) -> &str {
+            "mock"
+        }
+        fn name(&self) -> &str {
+            "模拟服务"
+        }
+        async fn translate(
+            &self,
+            raw: &str,
+            _source: &str,
+            _target: &str,
+        ) -> anyhow::Result<String> {
+            Ok(format!("译文：{raw}"))
+        }
+    }
+
+    #[tokio::test]
+    async fn translate_form_action_runs_service_and_middleware() {
+        let tmp = std::env::temp_dir().join(format!(
+            "scholarust-form-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let plugins_dir = tmp.join("plugins");
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins");
+        let text_info =
+            PluginHost::install_zip(&bundled.join("text-translate.zip"), &plugins_dir).unwrap();
+        let term_info =
+            PluginHost::install_zip(&bundled.join("example-translate.zip"), &plugins_dir).unwrap();
+        let text_loaded =
+            PluginHost::load_plugin(&plugins_dir.join(&text_info.name), empty_doc_context())
+                .unwrap();
+        let term_loaded =
+            PluginHost::load_plugin(&plugins_dir.join(&term_info.name), empty_doc_context())
+                .unwrap();
+        let mut registry = ServiceRegistry::new();
+        registry.register(Arc::new(MockService));
+        let state = AppState {
+            library: tokio::sync::Mutex::new(scholarust_core::Library::load(
+                tmp.join("library.json"),
+            )),
+            registry: tokio::sync::RwLock::new(registry),
+            settings: tokio::sync::RwLock::new(Settings {
+                service: "mock".into(),
+                ..Settings::default()
+            }),
+            openai_config: Arc::new(tokio::sync::RwLock::new(
+                Settings::default().to_openai_config(),
+            )),
+            plugins: tokio::sync::Mutex::new(vec![text_info, term_info]),
+            parsers: tokio::sync::Mutex::new(vec![]),
+            plugin_panels: tokio::sync::Mutex::new(vec![text_loaded.panel.unwrap()]),
+            middlewares: tokio::sync::Mutex::new(vec![term_loaded.middleware.unwrap()]),
+            plugin_docs: empty_doc_context(),
+            data_dir: tmp.clone(),
+            model: Arc::new(crate::model::ModelManager::new(tmp.join("models"))),
+        };
+        let panel = state.plugin_panels.lock().await[0].clone();
+        let form = panel.translate_form("text-translate", "translate").unwrap();
+        let response = translate_form_action(
+            &state,
+            form,
+            Some(serde_json::json!({ "text": "annealing refines grains" })),
+        )
+        .await
+        .unwrap();
+        let sections = response.sections.expect("result sections");
+        match &sections[0] {
+            PanelSection::Form { fields, behavior, .. } => {
+                assert!(behavior.is_some());
+                match &fields[0].value {
+                    Some(PanelScalar::Text(text)) => {
+                        assert_eq!(text, "annealing refines grains");
+                    }
+                    other => panic!("expected echoed text, got {other:?}"),
+                }
+            }
+            other => panic!("expected echoed form, got {other:?}"),
+        }
+        match &sections[1] {
+            PanelSection::Paragraph { text } => {
+                assert!(text.contains("译文："), "{text}");
+                assert!(text.contains("退火"), "middleware must run: {text}");
+            }
+            other => panic!("expected result paragraph, got {other:?}"),
+        }
+        match &sections[2] {
+            PanelSection::KeyValue { items } => {
+                assert!(items.iter().any(|item| item.key == "服务" && item.value == "模拟服务"));
+            }
+            other => panic!("expected meta keyValue, got {other:?}"),
+        }
+
+        let form = panel.translate_form("text-translate", "translate").unwrap();
+        let empty = translate_form_action(&state, form, Some(serde_json::json!({ "text": "  " })))
+            .await
+            .unwrap();
+        assert!(empty.sections.is_none());
+        assert!(empty.notice.is_some());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

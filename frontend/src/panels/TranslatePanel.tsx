@@ -1,6 +1,8 @@
+import { useState } from "react";
 import type { PanelContext } from "./registry";
 import { useModelStatus, modelDotClass, modelStateText } from "./useModelStatus";
 import { serviceHint } from "../types";
+import PluginPanelView from "./PluginPanelView";
 
 function isLocalModel(serviceId: string | undefined): boolean {
   if (!serviceId) return false;
@@ -11,11 +13,22 @@ export default function TranslatePanel({
   selection,
   services,
   settings,
+  plugins,
   onUpdateSettings,
   onNotify,
 }: PanelContext) {
   const local = isLocalModel(settings?.service);
   const model = useModelStatus(onNotify, local);
+  const attached = plugins
+    .filter((plugin) => plugin.enabled)
+    .flatMap((plugin) =>
+      plugin.contributes.panels
+        .filter((panel) => panel.attachTo === "translate")
+        .map((panel) => ({ pluginName: plugin.name, panel })),
+    );
+  const [tab, setTab] = useState("selection");
+  const active = attached.some((entry) => entry.panel.id === tab) ? tab : "selection";
+  const current = attached.find((entry) => entry.panel.id === active);
 
   return (
     <div className="panel-body">
@@ -57,33 +70,62 @@ export default function TranslatePanel({
         </section>
       )}
 
-      <section className="panel-section">
-        <h3>划词翻译</h3>
-        {!selection && <div className="empty-hint">在阅读器中选中文字即可自动翻译</div>}
-        {selection && (
-          <div className="selection-result">
-            <div className="selection-source">{selection.source}</div>
-            {selection.status === "loading" && (
-              <div className="selection-loading">
-                <span className="spinner" /> 翻译中…
-              </div>
-            )}
-            {selection.status === "error" && (
-              <div className="selection-error">{selection.message ?? "翻译失败"}</div>
-            )}
-            {selection.status === "done" && selection.result && (
-              <>
-                <div className="selection-translated">
-                  {selection.result.error
-                    ? `翻译失败：${selection.result.error}`
-                    : selection.result.result}
+      {attached.length > 0 && (
+        <div className="panel-tabs mode-switch">
+          <button
+            className={active === "selection" ? "active" : ""}
+            onClick={() => setTab("selection")}
+          >
+            划词翻译
+          </button>
+          {attached.map((entry) => (
+            <button
+              key={`${entry.pluginName}:${entry.panel.id}`}
+              className={active === entry.panel.id ? "active" : ""}
+              onClick={() => setTab(entry.panel.id)}
+            >
+              {entry.panel.title}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {active === "selection" && (
+        <section className="panel-section">
+          {attached.length === 0 && <h3>划词翻译</h3>}
+          {!selection && <div className="empty-hint">在阅读器中选中文字即可自动翻译</div>}
+          {selection && (
+            <div className="selection-result">
+              <div className="selection-source">{selection.source}</div>
+              {selection.status === "loading" && (
+                <div className="selection-loading">
+                  <span className="spinner" /> 翻译中…
                 </div>
-                <div className="selection-meta">服务：{selection.serviceName ?? "默认"}</div>
-              </>
-            )}
-          </div>
-        )}
-      </section>
+              )}
+              {selection.status === "error" && (
+                <div className="selection-error">{selection.message ?? "翻译失败"}</div>
+              )}
+              {selection.status === "done" && selection.result && (
+                <>
+                  <div className="selection-translated">
+                    {selection.result.error
+                      ? `翻译失败：${selection.result.error}`
+                      : selection.result.result}
+                  </div>
+                  <div className="selection-meta">服务：{selection.serviceName ?? "默认"}</div>
+                </>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+      {current && (
+        <PluginPanelView
+          key={`${current.pluginName}:${current.panel.id}`}
+          panel={current.panel}
+          pluginName={current.pluginName}
+        />
+      )}
 
       <section className="panel-section">
         <h3>翻译服务</h3>

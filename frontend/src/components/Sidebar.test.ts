@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import Sidebar from "./Sidebar";
+import Sidebar, { clampPopoverPosition } from "./Sidebar";
 import type { DocumentInfo, PluginFormatFilter } from "../types";
 
 const imageDoc: DocumentInfo = {
@@ -28,9 +28,12 @@ const imageFormats: PluginFormatFilter[] = [
 
 let root: Root;
 let host: HTMLDivElement;
+const onRemoveMany = vi.fn<(docs: DocumentInfo[]) => Promise<boolean>>();
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  onRemoveMany.mockReset();
+  onRemoveMany.mockResolvedValue(true);
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -54,6 +57,7 @@ async function render(documents: DocumentInfo[], pluginFormats: PluginFormatFilt
         onOpenFiles: vi.fn(),
         onSelect: vi.fn(),
         onRemove: vi.fn(),
+        onRemoveMany,
         onCreateCollection: vi.fn(),
         onRenameCollection: vi.fn(),
         onDeleteCollection: vi.fn(),
@@ -67,6 +71,18 @@ const formatOptions = () =>
   Array.from(host.querySelectorAll<HTMLOptionElement>(".kind-filter option")).map(
     (option) => option.textContent,
   );
+
+async function clickButton(label: string) {
+  const target = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((item) =>
+    item.textContent?.includes(label),
+  );
+  expect(target).toBeDefined();
+  await act(async () => {
+    target!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
 
 describe("sidebar format filter", () => {
   it("adds a format entry contributed by an enabled parser plugin", async () => {
@@ -89,5 +105,71 @@ describe("sidebar format filter", () => {
   it("does not invent the image format when no plugin provides it", async () => {
     await render([imageDoc], []);
     expect(formatOptions().some((label) => label?.startsWith("图片"))).toBe(false);
+  });
+});
+
+describe("batch removal", () => {
+  it("selects rows and removes them through the batch action", async () => {
+    await render([imageDoc, markdownDoc], imageFormats);
+    await clickButton("批量处理");
+    expect(host.querySelectorAll(".doc-check")).toHaveLength(2);
+    const selectAll = host.querySelector<HTMLInputElement>(".batch-bar input[type=checkbox]")!;
+    await act(async () => {
+      selectAll.click();
+    });
+    expect(host.textContent).toContain("已选 2");
+    await clickButton("移除所选");
+    expect(onRemoveMany).toHaveBeenCalledTimes(1);
+    expect(onRemoveMany.mock.calls[0][0].map((doc) => doc.id)).toEqual(["img-1", "md-1"]);
+    expect(host.querySelectorAll(".doc-check")).toHaveLength(0);
+  });
+
+  it("keeps the selection when the batch removal is declined", async () => {
+    onRemoveMany.mockResolvedValue(false);
+    await render([imageDoc, markdownDoc], imageFormats);
+    await clickButton("批量处理");
+    const rows = host.querySelectorAll<HTMLElement>(".doc-item");
+    await act(async () => {
+      rows[0].click();
+    });
+    expect(host.textContent).toContain("已选 1");
+    await clickButton("移除所选");
+    expect(host.textContent).toContain("已选 1");
+    expect(host.querySelectorAll(".doc-check")).toHaveLength(2);
+  });
+
+  it("drops selected ids that no longer exist", async () => {
+    await render([imageDoc, markdownDoc], imageFormats);
+    await clickButton("批量处理");
+    const rows = host.querySelectorAll<HTMLElement>(".doc-item");
+    await act(async () => {
+      rows[0].click();
+    });
+    expect(host.textContent).toContain("已选 1");
+    await render([markdownDoc], imageFormats);
+    expect(host.textContent).toContain("已选 0");
+    expect(host.querySelectorAll(".doc-check")).toHaveLength(1);
+  });
+});
+
+describe("popover placement", () => {
+  it("flips above the anchor when there is no room below", () => {
+    expect(
+      clampPopoverPosition(
+        { left: 100, top: 850, bottom: 870 },
+        { width: 168, height: 120 },
+        { width: 1024, height: 900 },
+      ),
+    ).toEqual({ left: 100, top: 728 });
+  });
+
+  it("keeps the menu inside the window edges", () => {
+    expect(
+      clampPopoverPosition(
+        { left: 1000, top: 100, bottom: 120 },
+        { width: 168, height: 200 },
+        { width: 1024, height: 900 },
+      ),
+    ).toEqual({ left: 1024 - 168 - 8, top: 122 });
   });
 });

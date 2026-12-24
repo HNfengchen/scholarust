@@ -1,8 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import type { Collection, DocumentInfo, DocumentKind, PluginFormatFilter } from "../types";
 import { KIND_FILTERS, kindClass, kindLabel } from "../types";
-import { useConfirm } from "./ConfirmProvider";
+import { useConfirm, usePrompt } from "./ConfirmProvider";
+
+export const MIN_SIDEBAR_WIDTH = 180;
+export const MAX_SIDEBAR_WIDTH = 420;
+const HOVER_OPEN_DELAY_MS = 80;
+const HOVER_CLOSE_DELAY_MS = 260;
 
 interface Props {
   documents: DocumentInfo[];
@@ -11,6 +16,14 @@ interface Props {
   activeId: string | null;
   recentIds: string[];
   opening: boolean;
+  floating?: boolean;
+  open?: boolean;
+  width?: number;
+  autoCloseOnSelect?: boolean;
+  onWidthChange?: (width: number) => void;
+  onWidthCommit?: (width: number) => void;
+  onOpenChange?: (open: boolean) => void;
+  onToggleFloating?: () => void;
   onOpenFiles: () => void;
   onSelect: (doc: DocumentInfo) => void;
   onRemove: (doc: DocumentInfo) => void;
@@ -54,6 +67,14 @@ export default function Sidebar({
   activeId,
   recentIds,
   opening,
+  floating = false,
+  open = true,
+  width = 240,
+  autoCloseOnSelect = true,
+  onWidthChange,
+  onWidthCommit,
+  onOpenChange,
+  onToggleFloating,
   onOpenFiles,
   onSelect,
   onRemove,
@@ -64,15 +85,42 @@ export default function Sidebar({
   onUpdateDocMeta,
 }: Props) {
   const confirm = useConfirm();
+  const prompt = usePrompt();
   const [selectedKey, setSelectedKey] = useState("all");
+  const [docQuery, setDocQuery] = useState("");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [menuCollectionsOpen, setMenuCollectionsOpen] = useState(false);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const hoverOpenTimer = useRef<number | null>(null);
+  const hoverCloseTimer = useRef<number | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const menuOpenRef = useRef(false);
+  menuOpenRef.current = menu !== null;
+
   const [batchMode, setBatchMode] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const [selection, setSelection] = useState<Set<string>>(new Set());
+
+  const clearHoverTimers = useCallback(() => {
+    if (hoverOpenTimer.current != null) {
+      window.clearTimeout(hoverOpenTimer.current);
+      hoverOpenTimer.current = null;
+    }
+    if (hoverCloseTimer.current != null) {
+      window.clearTimeout(hoverCloseTimer.current);
+      hoverCloseTimer.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearHoverTimers();
+      dragCleanupRef.current?.();
+    };
+  }, [clearHoverTimers]);
 
   useEffect(() => {
     setSelection((prev) => {
@@ -83,6 +131,20 @@ export default function Sidebar({
       return next.size === prev.size ? prev : next;
     });
   }, [documents]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setMenu(null);
+        setMenuCollectionsOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [menu]);
 
   useLayoutEffect(() => {
     if (!menu) {
@@ -146,7 +208,7 @@ export default function Sidebar({
     return ids;
   };
 
-  const filteredDocs = useMemo(() => {
+  const categoryDocs = useMemo(() => {
     if (selectedKey === "recent") {
       return recentIds
         .map((id) => documents.find((doc) => doc.id === id))
@@ -172,6 +234,16 @@ export default function Sidebar({
     }
     return documents;
   }, [selectedKey, documents, collections, recentIds, pluginFormats]);
+
+  const filteredDocs = useMemo(() => {
+    const needle = docQuery.trim().toLowerCase();
+    if (!needle) return categoryDocs;
+    return categoryDocs.filter(
+      (doc) =>
+        doc.title.toLowerCase().includes(needle) ||
+        (doc.tags ?? []).some((tag) => tag.toLowerCase().includes(needle)),
+    );
+  }, [categoryDocs, docQuery]);
 
   const nodeTitle = useMemo(() => {
     if (selectedKey === "recent") return "最近打开";
@@ -256,17 +328,35 @@ export default function Sidebar({
   };
 
   const promptCreateCollection = (parentId: string | null) => {
-    const name = window.prompt(parentId ? "子收藏夹名称" : "收藏夹名称");
-    if (name && name.trim()) onCreateCollection(name.trim(), parentId);
     closeMenu();
+    void (async () => {
+      const name = await prompt({
+        title: parentId ? "新建子收藏夹" : "新建收藏夹",
+        placeholder: "请输入收藏夹名称",
+        confirmLabel: "创建",
+      });
+      if (name && name.trim()) {
+        onCreateCollection(name.trim(), parentId);
+        if (parentId) {
+          setExpanded((prev) => new Set(prev).add(parentId));
+        }
+      }
+    })();
   };
 
   const promptRenameCollection = (collection: Collection) => {
-    const name = window.prompt("重命名收藏夹", collection.name);
-    if (name && name.trim() && name.trim() !== collection.name) {
-      onRenameCollection(collection.id, name.trim());
-    }
     closeMenu();
+    void (async () => {
+      const name = await prompt({
+        title: "重命名收藏夹",
+        defaultValue: collection.name,
+        placeholder: "请输入新的收藏夹名称",
+        confirmLabel: "保存",
+      });
+      if (name && name.trim() && name.trim() !== collection.name) {
+        onRenameCollection(collection.id, name.trim());
+      }
+    })();
   };
 
   const confirmDeleteCollection = (collection: Collection) => {
@@ -284,18 +374,27 @@ export default function Sidebar({
   };
 
   const promptEditTags = (doc: DocumentInfo) => {
-    const input = window.prompt("标签（逗号分隔）", (doc.tags ?? []).join(", "));
     closeMenu();
-    if (input == null) return;
-    const tags = Array.from(
-      new Set(
-        input
-          .split(/[,，]/)
-          .map((tag) => tag.trim())
-          .filter((tag) => tag.length > 0),
-      ),
-    );
-    onUpdateDocMeta(doc.id, tags, doc.collectionIds ?? []);
+    void (async () => {
+      const input = await prompt({
+        title: "编辑文档标签",
+        message: "多个标签用逗号分隔，留空保存可清除所有标签。",
+        defaultValue: (doc.tags ?? []).join(", "),
+        placeholder: "例如：综述, 深度学习, 待精读",
+        confirmLabel: "保存",
+        allowEmpty: true,
+      });
+      if (input == null) return;
+      const tags = Array.from(
+        new Set(
+          input
+            .split(/[,，]/)
+            .map((tag) => tag.trim())
+            .filter((tag) => tag.length > 0),
+        ),
+      );
+      onUpdateDocMeta(doc.id, tags, doc.collectionIds ?? []);
+    })();
   };
 
   const toggleDocCollection = (doc: DocumentInfo, collectionId: string) => {
@@ -304,6 +403,96 @@ export default function Sidebar({
       ? current.filter((id) => id !== collectionId)
       : [...current, collectionId];
     onUpdateDocMeta(doc.id, doc.tags ?? [], next);
+  };
+
+  const handleSelectDoc = (doc: DocumentInfo) => {
+    onSelect(doc);
+    if (floating && autoCloseOnSelect) {
+      clearHoverTimers();
+      onOpenChange?.(false);
+    }
+  };
+
+  const handleHoverZoneEnter = () => {
+    if (!floating || open) return;
+    clearHoverTimers();
+    hoverOpenTimer.current = window.setTimeout(() => {
+      hoverOpenTimer.current = null;
+      onOpenChange?.(true);
+    }, HOVER_OPEN_DELAY_MS);
+  };
+
+  const handleHoverZoneLeave = () => {
+    if (hoverOpenTimer.current != null) {
+      window.clearTimeout(hoverOpenTimer.current);
+      hoverOpenTimer.current = null;
+    }
+  };
+
+  const handleSidebarMouseEnter = () => {
+    if (!floating) return;
+    if (hoverCloseTimer.current != null) {
+      window.clearTimeout(hoverCloseTimer.current);
+      hoverCloseTimer.current = null;
+    }
+  };
+
+  const handleSidebarMouseLeave = () => {
+    if (!floating || !open) return;
+    clearHoverTimers();
+    hoverCloseTimer.current = window.setTimeout(() => {
+      hoverCloseTimer.current = null;
+      if (menuOpenRef.current) return;
+      if (document.querySelector(".modal-overlay")) return;
+      const active = document.activeElement;
+      if (
+        active &&
+        sidebarRef.current?.contains(active) &&
+        ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName)
+      ) {
+        return;
+      }
+      onOpenChange?.(false);
+    }, HOVER_CLOSE_DELAY_MS);
+  };
+
+  const handleResizeStart = (event: ReactMouseEvent) => {
+    if (!onWidthChange) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = width;
+    let latestWidth = startWidth;
+    let collapsed = false;
+
+    const cleanup = () => {
+      dragCleanupRef.current = null;
+      window.removeEventListener("mousemove", handleMove);
+      window.removeEventListener("mouseup", handleUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
+    const handleMove = (ev: MouseEvent) => {
+      const next = startWidth + (ev.clientX - startX);
+      if (next < MIN_SIDEBAR_WIDTH - 36 && onOpenChange) {
+        collapsed = true;
+        cleanup();
+        onOpenChange(false);
+        return;
+      }
+      latestWidth = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(next)));
+      onWidthChange(latestWidth);
+    };
+    const handleUp = () => {
+      cleanup();
+      if (!collapsed && latestWidth !== startWidth) {
+        onWidthCommit?.(latestWidth);
+      }
+    };
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("mousemove", handleMove);
+    window.addEventListener("mouseup", handleUp);
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
   };
 
   const renderCollectionNode = (collection: Collection, depth: number): JSX.Element => {
@@ -328,8 +517,10 @@ export default function Sidebar({
           </span>
           <span className="tree-label">{collection.name}</span>
           <button
+            type="button"
             className="tree-menu-btn"
             title="收藏夹操作"
+            aria-label={`收藏夹「${collection.name}」操作`}
             onClick={(event) => openMenu(event, "collection", collection.id)}
           >
             ⋯
@@ -345,192 +536,356 @@ export default function Sidebar({
     menu?.kind === "collection" ? collections.find((item) => item.id === menu.id) ?? null : null;
   const menuDoc = menu?.kind === "row" ? documents.find((doc) => doc.id === menu.id) ?? null : null;
 
+  const sidebarClasses = [
+    "sidebar",
+    floating ? "sidebar-floating" : "sidebar-docked",
+    open ? "sidebar-open" : "sidebar-closed",
+  ].join(" ");
+
   return (
-    <aside className="sidebar">
-      <div className="sidebar-header">
-        <h1 className="app-name">ScholaRust</h1>
-        <button className="btn btn-primary open-btn" onClick={onOpenFiles} disabled={opening}>
-          {opening ? "正在打开…" : "打开文件"}
-        </button>
-      </div>
-
-      <nav className="nav-tree">
+    <>
+      {floating && !open && (
         <div
-          className={`tree-row${selectedKey === "all" ? " selected" : ""}`}
-          onClick={() => setSelectedKey("all")}
+          className="sidebar-hover-zone"
+          onMouseEnter={handleHoverZoneEnter}
+          onMouseLeave={handleHoverZoneLeave}
         >
-          <span className="tree-caret" />
-          <span className="tree-label">全部文档</span>
-          <span className="count-badge">{documents.length}</span>
-        </div>
-        <div
-          className={`tree-row${selectedKey === "recent" ? " selected" : ""}`}
-          onClick={() => setSelectedKey("recent")}
-        >
-          <span className="tree-caret" />
-          <span className="tree-label">最近打开</span>
-        </div>
-
-        <div className="tree-group">
-          <div className="tree-group-header">
-            <span>收藏夹</span>
-            <button
-              className="tree-add-btn"
-              title="新建收藏夹"
-              onClick={() => promptCreateCollection(null)}
-            >
-              +
-            </button>
-          </div>
-          {rootCollections.length === 0 && <div className="empty-hint">暂无收藏夹</div>}
-          {rootCollections.map((collection) => renderCollectionNode(collection, 0))}
-        </div>
-
-        <div className="tree-group">
-          <div className="tree-group-header">
-            <span>按格式</span>
-          </div>
-          <div className="kind-filter">
-            <select
-              value={
-                selectedKey.startsWith("kind:")
-                  ? selectedKey.slice(5)
-                  : selectedKey.startsWith("plugin-format:")
-                    ? selectedKey
-                    : ""
-              }
-              onChange={(event) => {
-                const value = event.target.value;
-                if (!value) setSelectedKey("all");
-                else if (value.startsWith("plugin-format:")) setSelectedKey(value);
-                else setSelectedKey(`kind:${value}`);
-              }}
-              title="按文档格式筛选"
-            >
-              <option value="">全部格式（{documents.length}）</option>
-              {KIND_FILTERS.map((filter) => (
-                <option key={filter.kind} value={filter.kind}>
-                  {filter.label}（{kindCounts.get(filter.kind) ?? 0}）
-                </option>
-              ))}
-              {pluginFormats.map((format) => (
-                <option key={format.key} value={format.key}>
-                  {format.label}（{pluginFormatCounts.get(format.key) ?? 0}）
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        <div className="tree-group">
-          <div className="tree-group-header">
-            <span>标签</span>
-          </div>
-          {tagCounts.length === 0 && <div className="empty-hint">暂无标签</div>}
-          {tagCounts.map(([tag, count]) => (
-            <div
-              key={tag}
-              className={`tree-row${selectedKey === `tag:${tag}` ? " selected" : ""}`}
-              onClick={() => setSelectedKey(`tag:${tag}`)}
-            >
-              <span className="tree-caret" />
-              <span className="tree-label">{tag}</span>
-              <span className="count-badge">{count}</span>
-            </div>
-          ))}
-        </div>
-      </nav>
-
-      <div className="doc-list">
-        <div className="doc-list-header">
-          <span>
-            {nodeTitle} · {filteredDocs.length}
-          </span>
           <button
-            className="btn btn-small"
-            onClick={() => (batchMode ? exitBatchMode() : setBatchMode(true))}
-            disabled={!batchMode && filteredDocs.length === 0}
+            type="button"
+            className="sidebar-edge-tab"
+            aria-label="展开侧边栏"
+            title="移入或点击展开侧边栏 (Ctrl+B)"
+            onClick={() => {
+              clearHoverTimers();
+              onOpenChange?.(true);
+            }}
           >
-            {batchMode ? "完成" : "批量处理"}
+            <span aria-hidden="true">›</span>
           </button>
         </div>
-        {batchMode && (
-          <div className="batch-bar">
-            <label className="popover-check">
-              <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} />
-              <span>全选</span>
-            </label>
-            <span className="batch-count">已选 {selection.size}</span>
-            <button
-              className="btn btn-small btn-danger"
-              onClick={() => void removeSelected()}
-              disabled={selection.size === 0 || batchBusy}
-            >
-              {batchBusy ? <span className="spinner" /> : `移除所选（${selection.size}）`}
-            </button>
-          </div>
-        )}
-        {filteredDocs.length === 0 && <div className="empty-hint">此分类下暂无文档</div>}
-        {filteredDocs.map((doc) => {
-          const checked = selection.has(doc.id);
-          return (
-            <div
-              key={doc.id}
-              className={`doc-item${doc.id === activeId ? " active" : ""}${
-                batchMode && checked ? " checked" : ""
-              }`}
-              onClick={() => (batchMode ? toggleSelection(doc.id) : onSelect(doc))}
-              title={doc.path}
-            >
-              {batchMode && (
-                <input
-                  type="checkbox"
-                  className="doc-check"
-                  checked={checked}
-                  onChange={() => toggleSelection(doc.id)}
-                  onClick={(event) => event.stopPropagation()}
-                />
-              )}
-              <span className={kindClass(doc.kind)}>{kindLabel(doc.kind)}</span>
-              <span className="doc-title">{doc.title}</span>
-              <span className="doc-tags">
-                {(doc.tags ?? []).slice(0, 3).map((tag) => (
-                  <span key={tag} className="tag-chip">
-                    {tag}
-                  </span>
-                ))}
-              </span>
-              {!batchMode && (
+      )}
+
+      {floating && open && (
+        <div
+          className="sidebar-floating-backdrop"
+          aria-hidden="true"
+          onClick={() => {
+            clearHoverTimers();
+            onOpenChange?.(false);
+          }}
+        />
+      )}
+
+      <aside
+        ref={sidebarRef}
+        className={sidebarClasses}
+        style={{ width }}
+        aria-label="文献库侧边栏"
+        aria-hidden={!open}
+        onMouseEnter={handleSidebarMouseEnter}
+        onMouseLeave={handleSidebarMouseLeave}
+      >
+        <div className="sidebar-header">
+          <div className="sidebar-header-top">
+            <h1 className="app-name">ScholaRust</h1>
+            <div className="sidebar-header-actions">
+              {onToggleFloating && (
                 <button
-                  className="tree-menu-btn doc-menu-btn"
-                  title="文档操作"
-                  onClick={(event) => openMenu(event, "row", doc.id)}
+                  type="button"
+                  className={`sidebar-icon-btn${floating ? " active" : ""}`}
+                  onClick={onToggleFloating}
+                  title={floating ? "固定侧边栏（退出悬浮模式）" : "切换为悬浮侧边栏"}
+                  aria-label={floating ? "固定侧边栏" : "切换为悬浮侧边栏"}
+                  aria-pressed={floating}
                 >
-                  ⋯
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    {floating ? (
+                      <>
+                        <rect x="3" y="4" width="18" height="16" rx="2" />
+                        <line x1="9" y1="4" x2="9" y2="20" />
+                      </>
+                    ) : (
+                      <>
+                        <rect x="3" y="4" width="18" height="16" rx="2" />
+                        <rect x="5" y="6" width="6" height="12" rx="1" fill="currentColor" opacity="0.22" />
+                        <line x1="11" y1="6" x2="11" y2="18" />
+                      </>
+                    )}
+                  </svg>
+                </button>
+              )}
+              {onOpenChange && (
+                <button
+                  type="button"
+                  className="sidebar-icon-btn"
+                  onClick={() => {
+                    clearHoverTimers();
+                    onOpenChange(false);
+                  }}
+                  title="收起侧边栏 (Ctrl+B)"
+                  aria-label="收起侧边栏"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <polyline points="15 18 9 12 15 6" />
+                  </svg>
                 </button>
               )}
             </div>
-          );
-        })}
-      </div>
+          </div>
+          <button type="button" className="btn btn-primary open-btn" onClick={onOpenFiles} disabled={opening}>
+            {opening ? "正在打开…" : "打开文件"}
+          </button>
+        </div>
+
+        <nav className="nav-tree" aria-label="文献分类">
+          <div
+            className={`tree-row${selectedKey === "all" ? " selected" : ""}`}
+            onClick={() => setSelectedKey("all")}
+          >
+            <span className="tree-caret" />
+            <span className="tree-label">全部文档</span>
+            <span className="count-badge">{documents.length}</span>
+          </div>
+          <div
+            className={`tree-row${selectedKey === "recent" ? " selected" : ""}`}
+            onClick={() => setSelectedKey("recent")}
+          >
+            <span className="tree-caret" />
+            <span className="tree-label">最近打开</span>
+            {recentIds.length > 0 && (
+              <span className="count-badge">
+                {recentIds.filter((id) => documents.some((d) => d.id === id)).length}
+              </span>
+            )}
+          </div>
+
+          <div className="tree-group">
+            <div className="tree-group-header">
+              <span>收藏夹</span>
+              <button
+                type="button"
+                className="tree-add-btn"
+                title="新建收藏夹"
+                aria-label="新建收藏夹"
+                onClick={() => promptCreateCollection(null)}
+              >
+                +
+              </button>
+            </div>
+            {rootCollections.length === 0 && <div className="empty-hint">暂无收藏夹</div>}
+            {rootCollections.map((collection) => renderCollectionNode(collection, 0))}
+          </div>
+
+          <div className="tree-group">
+            <div className="tree-group-header">
+              <span>按格式</span>
+            </div>
+            <div className="kind-filter">
+              <select
+                value={
+                  selectedKey.startsWith("kind:")
+                    ? selectedKey.slice(5)
+                    : selectedKey.startsWith("plugin-format:")
+                      ? selectedKey
+                      : ""
+                }
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (!value) setSelectedKey("all");
+                  else if (value.startsWith("plugin-format:")) setSelectedKey(value);
+                  else setSelectedKey(`kind:${value}`);
+                }}
+                title="按文档格式筛选"
+                aria-label="按文档格式筛选"
+              >
+                <option value="">全部格式（{documents.length}）</option>
+                {KIND_FILTERS.map((filter) => (
+                  <option key={filter.kind} value={filter.kind}>
+                    {filter.label}（{kindCounts.get(filter.kind) ?? 0}）
+                  </option>
+                ))}
+                {pluginFormats.map((format) => (
+                  <option key={format.key} value={format.key}>
+                    {format.label}（{pluginFormatCounts.get(format.key) ?? 0}）
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="tree-group">
+            <div className="tree-group-header">
+              <span>标签</span>
+            </div>
+            {tagCounts.length === 0 && <div className="empty-hint">暂无标签</div>}
+            {tagCounts.map(([tag, count]) => (
+              <div
+                key={tag}
+                className={`tree-row${selectedKey === `tag:${tag}` ? " selected" : ""}`}
+                onClick={() => setSelectedKey(`tag:${tag}`)}
+              >
+                <span className="tree-caret" />
+                <span className="tree-label">{tag}</span>
+                <span className="count-badge">{count}</span>
+              </div>
+            ))}
+          </div>
+        </nav>
+
+        <div className="doc-list">
+          <div className="doc-list-header">
+            <span>
+              {nodeTitle} · {filteredDocs.length}
+            </span>
+            <button
+              type="button"
+              className="btn btn-small"
+              onClick={() => (batchMode ? exitBatchMode() : setBatchMode(true))}
+              disabled={!batchMode && filteredDocs.length === 0}
+            >
+              {batchMode ? "完成" : "批量处理"}
+            </button>
+          </div>
+          {documents.length > 0 && (
+            <div className="sidebar-filter-wrap">
+              <input
+                type="text"
+                className="sidebar-filter-input"
+                value={docQuery}
+                onChange={(event) => setDocQuery(event.target.value)}
+                placeholder="筛选标题或标签…"
+                aria-label="筛选文档列表"
+              />
+              {docQuery && (
+                <button
+                  type="button"
+                  className="sidebar-filter-clear"
+                  onClick={() => setDocQuery("")}
+                  title="清空筛选"
+                  aria-label="清空筛选"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          )}
+          {batchMode && (
+            <div className="batch-bar">
+              <label className="popover-check">
+                <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} />
+                <span>全选</span>
+              </label>
+              <span className="batch-count">已选 {selection.size}</span>
+              <button
+                type="button"
+                className="btn btn-small btn-danger"
+                onClick={() => void removeSelected()}
+                disabled={selection.size === 0 || batchBusy}
+              >
+                {batchBusy ? <span className="spinner" /> : `移除所选（${selection.size}）`}
+              </button>
+            </div>
+          )}
+          {filteredDocs.length === 0 && (
+            <div className="empty-hint">
+              {docQuery.trim() ? "未找到匹配的文档" : "此分类下暂无文档"}
+            </div>
+          )}
+          {filteredDocs.map((doc) => {
+            const checked = selection.has(doc.id);
+            return (
+              <div
+                key={doc.id}
+                className={`doc-item${doc.id === activeId ? " active" : ""}${
+                  batchMode && checked ? " checked" : ""
+                }`}
+                onClick={() => (batchMode ? toggleSelection(doc.id) : handleSelectDoc(doc))}
+                title={`${doc.title}\n${doc.path}`}
+              >
+                {batchMode && (
+                  <input
+                    type="checkbox"
+                    className="doc-check"
+                    checked={checked}
+                    onChange={() => toggleSelection(doc.id)}
+                    onClick={(event) => event.stopPropagation()}
+                  />
+                )}
+                <span className={kindClass(doc.kind)}>{kindLabel(doc.kind)}</span>
+                <span className="doc-title">{doc.title}</span>
+                <span className="doc-tags">
+                  {(doc.tags ?? []).slice(0, 3).map((tag) => (
+                    <span key={tag} className="tag-chip">
+                      {tag}
+                    </span>
+                  ))}
+                </span>
+                {!batchMode && (
+                  <button
+                    type="button"
+                    className="tree-menu-btn doc-menu-btn"
+                    title="文档操作"
+                    aria-label={`文档《${doc.title}》操作`}
+                    onClick={(event) => openMenu(event, "row", doc.id)}
+                  >
+                    ⋯
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {open && onWidthChange && (
+          <div
+            className="sidebar-resize-handle"
+            title="拖动调整侧边栏宽度，拖到最窄自动收起"
+            onMouseDown={handleResizeStart}
+          />
+        )}
+      </aside>
 
       {menu && (
         <>
-          <div className="popover-backdrop" onClick={closeMenu} onContextMenu={(event) => { event.preventDefault(); closeMenu(); }} />
+          <div
+            className="popover-backdrop"
+            onClick={closeMenu}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              closeMenu();
+            }}
+          />
           <div
             className="popover-menu"
             ref={menuRef}
+            role="menu"
+            onMouseEnter={handleSidebarMouseEnter}
             style={menuPos ? { left: menuPos.left, top: menuPos.top } : { visibility: "hidden" }}
           >
             {menu.kind === "collection" && menuCollection && (
               <>
-                <button className="popover-item" onClick={() => promptCreateCollection(menuCollection.id)}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="popover-item"
+                  onClick={() => promptCreateCollection(menuCollection.id)}
+                >
                   新建子收藏夹
                 </button>
-                <button className="popover-item" onClick={() => promptRenameCollection(menuCollection)}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="popover-item"
+                  onClick={() => promptRenameCollection(menuCollection)}
+                >
                   重命名
                 </button>
-                <button className="popover-item danger" onClick={() => confirmDeleteCollection(menuCollection)}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="popover-item danger"
+                  onClick={() => confirmDeleteCollection(menuCollection)}
+                >
                   删除
                 </button>
               </>
@@ -541,6 +896,8 @@ export default function Sidebar({
             {menu.kind === "row" && menuDoc && (
               <>
                 <button
+                  type="button"
+                  role="menuitem"
                   className="popover-item"
                   onClick={(event) => {
                     event.stopPropagation();
@@ -564,10 +921,17 @@ export default function Sidebar({
                     ))}
                   </div>
                 )}
-                <button className="popover-item" onClick={() => promptEditTags(menuDoc)}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="popover-item"
+                  onClick={() => promptEditTags(menuDoc)}
+                >
                   编辑标签
                 </button>
                 <button
+                  type="button"
+                  role="menuitem"
                   className="popover-item danger"
                   onClick={() => {
                     closeMenu();
@@ -582,6 +946,6 @@ export default function Sidebar({
           </div>
         </>
       )}
-    </aside>
+    </>
   );
 }

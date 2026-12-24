@@ -92,6 +92,20 @@ export default function ExtensionsPanel({ plugins, onRefreshPlugins }: PanelCont
     busyRef.current = busy !== null;
   }, [busy]);
 
+  useEffect(() => {
+    if (!preview && !detail) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (preview) setPreview(null);
+        else if (detail) setDetail(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [preview, detail]);
+
   const acceptPaths = useCallback(async (paths: string[]) => {
     if (busyRef.current) return;
     if (paths.length !== 1 || !isPluginPackage(paths[0])) {

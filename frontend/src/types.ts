@@ -59,12 +59,118 @@ export interface ServiceInfo {
   name: string;
 }
 
+export type ThemeMode = "system" | "light" | "dark" | "sepia";
+export type DefaultViewMode = "original" | "reading";
+export type ReadingWidthPreset = "narrow" | "standard" | "wide" | "full";
+export type ReadingFontFamily = "sans" | "serif";
+
 export interface Settings {
   targetLang: string;
   service: string;
   openaiEndpoint: string;
   openaiModel: string;
   openaiKey: string;
+  theme?: ThemeMode;
+  sidebarFloating?: boolean;
+  sidebarAutoClose?: boolean;
+  sidebarWidth?: number;
+  defaultViewMode?: DefaultViewMode;
+  readingFontSize?: number;
+  readingLineHeight?: number;
+  readingMaxWidth?: ReadingWidthPreset;
+  readingFontFamily?: ReadingFontFamily;
+  showTranslationByDefault?: boolean;
+  autoTranslateSelection?: boolean;
+  autoOpenTranslatePanel?: boolean;
+  batchConcurrency?: number;
+}
+
+export interface ResolvedUiSettings {
+  theme: ThemeMode;
+  sidebarFloating: boolean;
+  sidebarAutoClose: boolean;
+  sidebarWidth: number;
+  defaultViewMode: DefaultViewMode;
+  readingFontSize: number;
+  readingLineHeight: number;
+  readingMaxWidth: ReadingWidthPreset;
+  readingFontFamily: ReadingFontFamily;
+  showTranslationByDefault: boolean;
+  autoTranslateSelection: boolean;
+  autoOpenTranslatePanel: boolean;
+  batchConcurrency: number;
+}
+
+export const DEFAULT_UI_SETTINGS: ResolvedUiSettings = {
+  theme: "system",
+  sidebarFloating: false,
+  sidebarAutoClose: true,
+  sidebarWidth: 240,
+  defaultViewMode: "original",
+  readingFontSize: 17,
+  readingLineHeight: 1.85,
+  readingMaxWidth: "standard",
+  readingFontFamily: "sans",
+  showTranslationByDefault: true,
+  autoTranslateSelection: true,
+  autoOpenTranslatePanel: true,
+  batchConcurrency: 3,
+};
+
+export function resolveUiSettings(settings: Settings | null): ResolvedUiSettings {
+  const theme =
+    settings?.theme === "light" ||
+    settings?.theme === "dark" ||
+    settings?.theme === "sepia" ||
+    settings?.theme === "system"
+      ? settings.theme
+      : DEFAULT_UI_SETTINGS.theme;
+  const sidebarWidth =
+    typeof settings?.sidebarWidth === "number" && Number.isFinite(settings.sidebarWidth)
+      ? Math.min(420, Math.max(180, Math.round(settings.sidebarWidth)))
+      : DEFAULT_UI_SETTINGS.sidebarWidth;
+  const defaultViewMode =
+    settings?.defaultViewMode === "reading" ? "reading" : DEFAULT_UI_SETTINGS.defaultViewMode;
+  const readingFontSize =
+    typeof settings?.readingFontSize === "number" && Number.isFinite(settings.readingFontSize)
+      ? Math.min(24, Math.max(14, Math.round(settings.readingFontSize)))
+      : DEFAULT_UI_SETTINGS.readingFontSize;
+  const readingLineHeight =
+    typeof settings?.readingLineHeight === "number" && Number.isFinite(settings.readingLineHeight)
+      ? Math.min(2.4, Math.max(1.4, Math.round(settings.readingLineHeight * 100) / 100))
+      : DEFAULT_UI_SETTINGS.readingLineHeight;
+  const readingMaxWidth =
+    settings?.readingMaxWidth === "narrow" ||
+    settings?.readingMaxWidth === "standard" ||
+    settings?.readingMaxWidth === "wide" ||
+    settings?.readingMaxWidth === "full"
+      ? settings.readingMaxWidth
+      : DEFAULT_UI_SETTINGS.readingMaxWidth;
+  const readingFontFamily =
+    settings?.readingFontFamily === "serif" ? "serif" : DEFAULT_UI_SETTINGS.readingFontFamily;
+  const batchConcurrency =
+    typeof settings?.batchConcurrency === "number" && Number.isFinite(settings.batchConcurrency)
+      ? Math.min(6, Math.max(1, Math.round(settings.batchConcurrency)))
+      : DEFAULT_UI_SETTINGS.batchConcurrency;
+
+  return {
+    theme,
+    sidebarFloating: settings?.sidebarFloating ?? DEFAULT_UI_SETTINGS.sidebarFloating,
+    sidebarAutoClose: settings?.sidebarAutoClose ?? DEFAULT_UI_SETTINGS.sidebarAutoClose,
+    sidebarWidth,
+    defaultViewMode,
+    readingFontSize,
+    readingLineHeight,
+    readingMaxWidth,
+    readingFontFamily,
+    showTranslationByDefault:
+      settings?.showTranslationByDefault ?? DEFAULT_UI_SETTINGS.showTranslationByDefault,
+    autoTranslateSelection:
+      settings?.autoTranslateSelection ?? DEFAULT_UI_SETTINGS.autoTranslateSelection,
+    autoOpenTranslatePanel:
+      settings?.autoOpenTranslatePanel ?? DEFAULT_UI_SETTINGS.autoOpenTranslatePanel,
+    batchConcurrency,
+  };
 }
 
 export type PluginKind = "translate" | "panel" | "parser" | "middleware" | "other";

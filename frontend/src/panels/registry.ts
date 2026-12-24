@@ -2,6 +2,7 @@ import type { ComponentType, MutableRefObject, RefObject } from "react";
 import type { DocumentStructure, StructureExtractor } from "../structure";
 import type { OutlineExtractor } from "../outline";
 import type {
+  BlockTranslation,
   DocumentContent,
   DocumentInfo,
   OcrCapture,
@@ -18,6 +19,7 @@ export interface PanelContext {
   content: DocumentContent | null;
   mode: ViewMode;
   structure: DocumentStructure | null;
+  blockTranslations?: Record<number, BlockTranslation>;
   extractorRef: MutableRefObject<ParagraphExtractor | null>;
   structureRef: MutableRefObject<StructureExtractor | null>;
   outlineRef: MutableRefObject<OutlineExtractor | null>;
@@ -29,9 +31,11 @@ export interface PanelContext {
   services: ServiceInfo[];
   settings: Settings | null;
   plugins: PluginInfo[];
+  searchFocusSeq?: number;
   onUpdateSettings: (changes: Partial<Settings>) => void;
   onSaveSettings: (settings: Settings) => Promise<boolean>;
   onTranslateSelection: (text: string) => void;
+  onOpenPanel?: (panelId: string) => void;
   onRefreshPlugins: () => Promise<void>;
   onShowOriginal: () => void;
   onJumpToBlock: (blockId: number) => void;

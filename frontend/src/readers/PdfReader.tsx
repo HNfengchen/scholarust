@@ -131,6 +131,10 @@ export default function PdfReader({ url, zoom, extractorRef, structureRef, readi
       const scroller = container.closest<HTMLElement>(".reader-area");
       const scrollRatio =
         scroller && scroller.scrollHeight > 0 ? scroller.scrollTop / scroller.scrollHeight : 0;
+      const targetPage =
+        scrollRatio > 0
+          ? Math.max(1, Math.min(doc.numPages, Math.ceil(scrollRatio * doc.numPages)))
+          : 0;
       const available = Math.max(container.clientWidth - 48, 320);
       lastWidth.current = container.clientWidth;
       container.replaceChildren();
@@ -172,11 +176,14 @@ export default function PdfReader({ url, zoom, extractorRef, structureRef, readi
         await textLayer.render();
         if (!cancelled && seq === renderSeq.current) {
           setStatus(`已渲染第 ${pageNumber} / ${doc.numPages} 页`);
+          if (scroller && targetPage > 0 && pageNumber === targetPage) {
+            scroller.scrollTop = scrollRatio * scroller.scrollHeight;
+          }
         }
       }
       if (!cancelled && seq === renderSeq.current) {
         setStatus("");
-        if (scroller) scroller.scrollTop = scrollRatio * scroller.scrollHeight;
+        if (scroller && scrollRatio > 0) scroller.scrollTop = scrollRatio * scroller.scrollHeight;
       }
     };
 
@@ -197,9 +204,10 @@ export default function PdfReader({ url, zoom, extractorRef, structureRef, readi
     if (!container) return;
     let timer: number | null = null;
     const observer = new ResizeObserver(() => {
+      if (container.clientWidth === 0) return;
       if (timer) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        if (Math.abs(container.clientWidth - lastWidth.current) > 8) {
+        if (container.clientWidth > 0 && Math.abs(container.clientWidth - lastWidth.current) > 8) {
           setRenderKey((key) => key + 1);
         }
       }, 200);

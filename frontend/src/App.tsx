@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { DragEvent as ReactDragEvent, PointerEvent as ReactPointerEvent } from "react";
+import type {
+  DragEvent as ReactDragEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+} from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { DragDropEvent } from "@tauri-apps/api/webview";
@@ -10,6 +14,7 @@ import Toolbar from "./components/Toolbar";
 import Reader from "./components/Reader";
 import RightPane, { MIN_PANEL_WIDTH } from "./components/RightPane";
 import ReadingView from "./components/ReadingView";
+import { clampFontSize, nextFontSize } from "./components/readingSettings";
 import "./panels";
 import { scrollToBlock } from "./panels/readerDom";
 import type { PanelContext } from "./panels/registry";
@@ -24,6 +29,7 @@ import type {
 import type { OutlineExtractor } from "./outline";
 import { normalizeOcrText } from "./ocrText";
 import { computeCrop, ocrSourceOf } from "./ocrSelection";
+import { resolveUiSettings } from "./types";
 import type {
   BlockTranslation,
   Collection,
@@ -40,6 +46,7 @@ import type {
 } from "./types";
 
 const RECENT_KEY = "scholarust.recent-docs";
+const ERROR_AUTO_DISMISS_MS = 8000;
 
 interface ReadingCache {
   structure: DocumentStructure;
@@ -78,6 +85,13 @@ function loadZoom(): number {
   }
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return (target as HTMLElement).isContentEditable;
+}
+
 function AppShell() {
   const [documents, setDocuments] = useState<DocumentInfo[]>([]);
   const [collections, setCollections] = useState<Collection[]>([]);
@@ -105,6 +119,11 @@ function AppShell() {
   const [recentIds, setRecentIds] = useState<string[]>(loadRecentIds);
   const [paneWidth, setPaneWidth] = useState(loadPaneWidth);
   const [zoom, setZoom] = useState(loadZoom);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [liveSidebarWidth, setLiveSidebarWidth] = useState(240);
+  const [searchFocusSeq, setSearchFocusSeq] = useState(0);
+
+  const ui = useMemo(() => resolveUiSettings(settings), [settings]);
 
   const extractorRef = useRef<ParagraphExtractor | null>(null);
   const structureRef = useRef<StructureExtractor | null>(null);
@@ -112,16 +131,35 @@ function AppShell() {
   const outlineRef = useRef<OutlineExtractor | null>(null);
   const readerHostRef = useRef<HTMLDivElement>(null);
   const readingHostRef = useRef<HTMLDivElement>(null);
+  const readerAreaRef = useRef<HTMLDivElement>(null);
   const centerRef = useRef<HTMLElement>(null);
   const readingCache = useRef(new Map<string, ReadingCache>());
   const activeDocIdRef = useRef<string | null>(null);
   const batchSeq = useRef(0);
   const selectionSeq = useRef(0);
+  const lastAutoTranslatedRef = useRef<string | null>(null);
   const readingAbortRef = useRef<AbortController | null>(null);
   const pendingBlockRef = useRef<number | null>(null);
   const openingRef = useRef(false);
+  const prevFloatingRef = useRef<boolean | null>(null);
+  const autoReadingForDocRef = useRef<string | null>(null);
+  const errorTimerRef = useRef<number | null>(null);
 
-  const showError = useCallback((message: string) => setError(message), []);
+  const showError = useCallback((message: string) => {
+    setError(message);
+    if (errorTimerRef.current != null) window.clearTimeout(errorTimerRef.current);
+    errorTimerRef.current = window.setTimeout(() => {
+      errorTimerRef.current = null;
+      setError((current) => (current === message ? null : current));
+    }, ERROR_AUTO_DISMISS_MS);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (errorTimerRef.current != null) window.clearTimeout(errorTimerRef.current);
+    };
+  }, []);
+
   const confirm = useConfirm();
 
   const persistRecent = useCallback((ids: string[]) => {
@@ -144,6 +182,36 @@ function AppShell() {
   );
 
   useEffect(() => {
+    document.documentElement.dataset.theme = ui.theme;
+  }, [ui.theme]);
+
+  useEffect(() => {
+    document.title = activeDoc ? `${activeDoc.title} — ScholaRust` : "ScholaRust";
+  }, [activeDoc]);
+
+  useEffect(() => {
+    setLiveSidebarWidth(ui.sidebarWidth);
+  }, [ui.sidebarWidth]);
+
+  useEffect(() => {
+    if (!settings) return;
+    const prev = prevFloatingRef.current;
+    prevFloatingRef.current = ui.sidebarFloating;
+    if (prev === null) {
+      if (ui.sidebarFloating) setSidebarOpen(false);
+      return;
+    }
+    if (prev !== ui.sidebarFloating) {
+      if (ui.sidebarFloating) {
+        const focusInsideSidebar = !!document.activeElement?.closest(".sidebar");
+        if (!focusInsideSidebar) setSidebarOpen(false);
+      } else {
+        setSidebarOpen(true);
+      }
+    }
+  }, [settings, ui.sidebarFloating]);
+
+  useEffect(() => {
     let cancelled = false;
     const load = async () => {
       const results = await Promise.allSettled([
@@ -162,14 +230,14 @@ function AppShell() {
       if (cfg.status === "fulfilled") setSettings(cfg.value);
       if (plugs.status === "fulfilled") setPlugins(plugs.value);
       if (results.some((result) => result.status === "rejected")) {
-        setError("后端服务未就绪或加载失败，部分功能暂不可用");
+        showError("后端服务未就绪或加载失败，部分功能暂不可用");
       }
     };
     void load();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [showError]);
 
   const docReadEnabled = plugins.some(
     (plugin) => plugin.enabled && plugin.permissions.docRead,
@@ -192,14 +260,20 @@ function AppShell() {
   useEffect(() => {
     activeDocIdRef.current = activeDoc?.id ?? null;
     batchSeq.current++;
+    selectionSeq.current++;
+    lastAutoTranslatedRef.current = null;
     readingAbortRef.current?.abort();
     readingAbortRef.current = null;
     setBatchRunning(false);
+    setSelection(null);
+    setSelectionText(null);
     if (!activeDoc) {
+      autoReadingForDocRef.current = null;
       setContent(null);
       return;
     }
     let cancelled = false;
+    autoReadingForDocRef.current = activeDoc.id;
     setContent(null);
     setMode("original");
     // OCR selection belongs to the document it was started on; a new document
@@ -211,7 +285,6 @@ function AppShell() {
     setExtractProgress(null);
     setStructureLoading(false);
     setBlockTranslations({});
-    setSelectionText(null);
     setContentLoading(true);
     api
       .getContent(activeDoc.id)
@@ -252,7 +325,7 @@ function AppShell() {
   );
 
   // Format categories contributed by enabled parser plugins (e.g. the image
-// plugin adds an "图片" entry to the sidebar's format filter).
+  // plugin adds an "图片" entry to the sidebar's format filter).
   const pluginFormats = useMemo<PluginFormatFilter[]>(
     () =>
       plugins
@@ -478,7 +551,15 @@ function AppShell() {
     async (id: string) => {
       try {
         await api.deleteCollection(id);
-        setCollections((prev) => prev.filter((collection) => collection.id !== id));
+        setCollections((prev) => {
+          const target = prev.find((collection) => collection.id === id);
+          const reparentTo = target?.parentId ?? null;
+          return prev
+            .filter((collection) => collection.id !== id)
+            .map((collection) =>
+              collection.parentId === id ? { ...collection, parentId: reparentTo } : collection,
+            );
+        });
         setDocuments((prev) =>
           prev.map((doc) =>
             (doc.collectionIds ?? []).includes(id)
@@ -508,12 +589,14 @@ function AppShell() {
 
   const updateSettings = useCallback(
     (changes: Partial<Settings>) => {
-      if (!settings) return;
-      const next = { ...settings, ...changes };
-      setSettings(next);
-      api.setSettings(next).catch((err) => showError(`保存设置失败：${String(err)}`));
+      setSettings((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev, ...changes };
+        api.setSettings(next).catch((err) => showError(`保存设置失败：${String(err)}`));
+        return next;
+      });
     },
-    [settings, showError],
+    [showError],
   );
 
   const handleSaveSettings = useCallback(
@@ -611,21 +694,48 @@ function AppShell() {
     }
   }, [activeDoc, showError]);
 
-  /** Runs OCR on one selected page region and shows it in the right pane. */
-  const handleOcrSelection = useCallback(
-    async (png: string) => {
-      setActivePanelId("ocr");
-      const image = `data:image/png;base64,${png}`;
-      setOcr({ status: "loading", image });
-      try {
-        const text = await api.ocrImage(png);
-        setOcr({ status: "done", image, text: normalizeOcrText(text) });
-      } catch (err) {
-        setOcr({ status: "error", image, message: String(err) });
+  useEffect(() => {
+    if (
+      ui.defaultViewMode !== "reading" ||
+      !activeDoc ||
+      !content ||
+      autoReadingForDocRef.current !== activeDoc.id
+    ) {
+      return;
+    }
+    const targetDocId = activeDoc.id;
+    let cancelled = false;
+    let attempts = 0;
+    const tryStart = () => {
+      if (cancelled || activeDocIdRef.current !== targetDocId) return;
+      if (readingStructureRef.current || structureRef.current || readingCache.current.has(targetDocId)) {
+        autoReadingForDocRef.current = null;
+        void startReading();
+        return;
       }
-    },
-    [],
-  );
+      if (attempts++ < 25) {
+        window.setTimeout(tryStart, 150);
+      }
+    };
+    const timer = window.setTimeout(tryStart, 60);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeDoc, content, ui.defaultViewMode, startReading]);
+
+  /** Runs OCR on one selected page region and shows it in the right pane. */
+  const handleOcrSelection = useCallback(async (png: string) => {
+    setActivePanelId("ocr");
+    const image = `data:image/png;base64,${png}`;
+    setOcr({ status: "loading", image });
+    try {
+      const text = await api.ocrImage(png);
+      setOcr({ status: "done", image, text: normalizeOcrText(text) });
+    } catch (err) {
+      setOcr({ status: "error", image, message: String(err) });
+    }
+  }, []);
 
   /** Drag-selects a region of a page canvas or image while the OCR panel is open. */
   const handleReaderPointerDown = useCallback(
@@ -764,9 +874,10 @@ function AppShell() {
         await translateBlockRef.current(block);
       }
     };
-    await Promise.all([worker(), worker(), worker()]);
+    const concurrency = Math.min(ui.batchConcurrency, pending.length);
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
     if (seq === batchSeq.current) setBatchRunning(false);
-  }, [activeDoc, structure, batchRunning, blockTranslations]);
+  }, [activeDoc, structure, batchRunning, blockTranslations, ui.batchConcurrency]);
 
   const cancelBatch = useCallback(() => {
     // Bumping the sequence makes every batch worker stop scheduling new blocks;
@@ -777,6 +888,7 @@ function AppShell() {
 
   const handleModeChange = useCallback(
     (next: ViewMode) => {
+      autoReadingForDocRef.current = null;
       if (next === mode) return;
       // Leaving OCR mode also closes its panel; the panel drives OCR mode.
       if (mode === "ocr" && activePanelId === "ocr") setActivePanelId(null);
@@ -836,13 +948,13 @@ function AppShell() {
     }
   }, [showError]);
 
-  const handleSelectionText = useCallback(
-    async (text: string) => {
+  const translateSelectionText = useCallback(
+    async (text: string, openPanel = true) => {
       const trimmed = text.trim();
       if (!trimmed) return;
       const seq = ++selectionSeq.current;
       setSelectionText(trimmed);
-      setActivePanelId("translate");
+      if (openPanel) setActivePanelId("translate");
       setSelection({ source: trimmed, status: "loading" });
       const serviceId = settings?.service || undefined;
       const serviceName =
@@ -865,12 +977,42 @@ function AppShell() {
     [settings, services],
   );
 
-  const handleReaderMouseUp = useCallback(() => {
-    // In OCR mode dragging selects a region for recognition instead of text.
-    if (mode === "ocr") return;
-    const text = window.getSelection()?.toString() ?? "";
-    if (text.trim()) void handleSelectionText(text);
-  }, [handleSelectionText, mode]);
+  const handleReaderSelection = useCallback(
+    (rawText: string) => {
+      const trimmed = rawText.trim();
+      if (!trimmed) return;
+      setSelectionText(trimmed);
+      if (!ui.autoTranslateSelection) return;
+      if (trimmed === lastAutoTranslatedRef.current) return;
+      lastAutoTranslatedRef.current = trimmed;
+      const shouldOpen = ui.autoOpenTranslatePanel && activePanelId !== "notes";
+      void translateSelectionText(trimmed, shouldOpen);
+    },
+    [
+      ui.autoTranslateSelection,
+      ui.autoOpenTranslatePanel,
+      activePanelId,
+      translateSelectionText,
+    ],
+  );
+
+  const handleReaderMouseUp = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      // In OCR mode dragging selects a region for recognition instead of text.
+      if (mode === "ocr") return;
+      const target = event.target as Element | null;
+      if (
+        target?.closest(
+          "button, input, select, textarea, a, .reading-toolbar, .epub-nav, .reading-notice",
+        )
+      ) {
+        return;
+      }
+      const text = window.getSelection()?.toString() ?? "";
+      if (text.trim()) handleReaderSelection(text);
+    },
+    [handleReaderSelection, mode],
+  );
 
   const handleSelectPanel = useCallback(
     (id: string) => {
@@ -894,10 +1036,101 @@ function AppShell() {
     [activePanelId, activeDoc, content, mode],
   );
 
+  const handleOpenPanel = useCallback(
+    (id: string) => {
+      if (activePanelId !== id) handleSelectPanel(id);
+    },
+    [activePanelId, handleSelectPanel],
+  );
+
   const handleClosePanel = useCallback(() => {
     if (activePanelId === "ocr") setMode("original");
     setActivePanelId(null);
   }, [activePanelId]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && ui.sidebarFloating && sidebarOpen) {
+        if (!document.querySelector(".modal-overlay")) {
+          event.preventDefault();
+          setSidebarOpen(false);
+        }
+        return;
+      }
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === "b" && !isEditableTarget(event.target)) {
+        event.preventDefault();
+        setSidebarOpen((prev) => !prev);
+      } else if (key === "o") {
+        event.preventDefault();
+        void handleOpenFiles();
+      } else if (key === "f" && activeDoc) {
+        event.preventDefault();
+        if (activePanelId !== "search") {
+          if (mode === "ocr") setMode("original");
+          setActivePanelId("search");
+        }
+        setSearchFocusSeq((seq) => seq + 1);
+      } else if (
+        activeDoc &&
+        content &&
+        !isEditableTarget(event.target) &&
+        (key === "=" || key === "+" || key === "-" || key === "0")
+      ) {
+        event.preventDefault();
+        if (mode === "reading") {
+          const nextSize =
+            key === "0"
+              ? 17
+              : nextFontSize(ui.readingFontSize, key === "-" ? -1 : 1);
+          updateSettings({ readingFontSize: clampFontSize(nextSize) });
+        } else {
+          if (key === "0") handleZoomChange(1);
+          else handleZoomChange(zoom + (key === "-" ? -0.1 : 0.1));
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    ui.sidebarFloating,
+    ui.readingFontSize,
+    sidebarOpen,
+    activeDoc,
+    content,
+    activePanelId,
+    mode,
+    zoom,
+    handleOpenFiles,
+    handleZoomChange,
+    updateSettings,
+  ]);
+
+  useEffect(() => {
+    const area = readerAreaRef.current;
+    if (!area) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey || !activeDoc || !content) return;
+      event.preventDefault();
+      const direction = event.deltaY < 0 ? 1 : -1;
+      if (mode === "reading") {
+        updateSettings({
+          readingFontSize: nextFontSize(ui.readingFontSize, direction),
+        });
+      } else {
+        handleZoomChange(zoom + direction * 0.1);
+      }
+    };
+    area.addEventListener("wheel", onWheel, { passive: false });
+    return () => area.removeEventListener("wheel", onWheel);
+  }, [activeDoc, content, mode, zoom, ui.readingFontSize, handleZoomChange, updateSettings]);
+
+  const getMaxPanelWidth = useCallback(() => {
+    const dockedSidebar = !ui.sidebarFloating && sidebarOpen ? liveSidebarWidth : 0;
+    const available = window.innerWidth - dockedSidebar - 40 - 360;
+    return Math.max(MIN_PANEL_WIDTH, available);
+  }, [ui.sidebarFloating, sidebarOpen, liveSidebarWidth]);
 
   const panelContext = useMemo<PanelContext>(
     () => ({
@@ -905,6 +1138,7 @@ function AppShell() {
       content,
       mode,
       structure,
+      blockTranslations,
       extractorRef,
       structureRef,
       outlineRef,
@@ -916,9 +1150,11 @@ function AppShell() {
       services,
       settings,
       plugins,
+      searchFocusSeq,
       onUpdateSettings: updateSettings,
       onSaveSettings: handleSaveSettings,
-      onTranslateSelection: (text: string) => void handleSelectionText(text),
+      onTranslateSelection: (text: string) => void translateSelectionText(text, true),
+      onOpenPanel: handleOpenPanel,
       onRefreshPlugins: refreshPlugins,
       onShowOriginal: () => setMode("original"),
       onJumpToBlock: jumpToBlock,
@@ -929,15 +1165,18 @@ function AppShell() {
       content,
       mode,
       structure,
+      blockTranslations,
       selection,
       selectionText,
       ocr,
       services,
       settings,
       plugins,
+      searchFocusSeq,
       updateSettings,
       handleSaveSettings,
-      handleSelectionText,
+      translateSelectionText,
+      handleOpenPanel,
       refreshPlugins,
       jumpToBlock,
       showError,
@@ -971,7 +1210,13 @@ function AppShell() {
       {error && (
         <div className="error-banner" role="alert">
           <span>{error}</span>
-          <button className="banner-close" onClick={() => setError(null)} title="关闭">
+          <button
+            type="button"
+            className="banner-close"
+            onClick={() => setError(null)}
+            title="关闭"
+            aria-label="关闭错误提示"
+          >
             ×
           </button>
         </div>
@@ -984,6 +1229,14 @@ function AppShell() {
           activeId={activeDoc?.id ?? null}
           recentIds={recentIds}
           opening={opening}
+          floating={ui.sidebarFloating}
+          open={sidebarOpen}
+          width={liveSidebarWidth}
+          autoCloseOnSelect={ui.sidebarAutoClose}
+          onWidthChange={setLiveSidebarWidth}
+          onWidthCommit={(sidebarWidth) => updateSettings({ sidebarWidth })}
+          onOpenChange={setSidebarOpen}
+          onToggleFloating={() => updateSettings({ sidebarFloating: !ui.sidebarFloating })}
           onOpenFiles={() => void handleOpenFiles()}
           onSelect={handleSelectDoc}
           onRemove={(doc) => void handleRemove(doc)}
@@ -1004,19 +1257,27 @@ function AppShell() {
             translating={structureLoading}
             hasDocument={!!activeDoc && !!content}
             zoom={zoom}
+            sidebarOpen={sidebarOpen}
+            sidebarFloating={ui.sidebarFloating}
+            onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
             onZoomChange={handleZoomChange}
             onServiceChange={(service) => updateSettings({ service })}
             onTargetChange={(targetLang) => updateSettings({ targetLang })}
             onModeChange={handleModeChange}
           />
           <div
+            ref={readerAreaRef}
             className={`reader-area${noScroll ? " no-scroll" : ""}`}
             onMouseUp={handleReaderMouseUp}
           >
             {!activeDoc && (
               <div className="empty-state">
                 <div className="empty-state-title">ScholaRust</div>
-                <div>点击左侧「打开文件」，开始沉浸式对照阅读</div>
+                <div>
+                  {ui.sidebarFloating
+                    ? "移至窗口左侧边缘或按 Ctrl+B 展开文库，也可直接拖入文档开始阅读"
+                    : "点击左侧「打开文件」或拖入文档，开始沉浸式对照阅读"}
+                </div>
               </div>
             )}
             {activeDoc && contentLoading && <div className="reader-status">正在加载文档…</div>}
@@ -1042,7 +1303,7 @@ function AppShell() {
                     readingStructureRef={readingStructureRef}
                     outlineRef={outlineRef}
                     onError={showError}
-                    onSelection={handleSelectionText}
+                    onSelection={handleReaderSelection}
                   />
                 </div>
                 {mode === "reading" && (
@@ -1053,6 +1314,15 @@ function AppShell() {
                     extractProgress={extractProgress}
                     translations={blockTranslations}
                     batchRunning={batchRunning}
+                    fontSize={ui.readingFontSize}
+                    onFontSizeChange={(readingFontSize) => updateSettings({ readingFontSize })}
+                    showTranslation={ui.showTranslationByDefault}
+                    onShowTranslationChange={(showTranslationByDefault) =>
+                      updateSettings({ showTranslationByDefault })
+                    }
+                    lineHeight={ui.readingLineHeight}
+                    maxWidth={ui.readingMaxWidth}
+                    fontFamily={ui.readingFontFamily}
                     onTranslateBlock={translateBlock}
                     onTranslateContent={() => translateContent()}
                     onCancel={cancelReading}
@@ -1070,7 +1340,7 @@ function AppShell() {
           onSelectPanel={handleSelectPanel}
           onClosePanel={handleClosePanel}
           panelWidth={paneWidth}
-          getMaxPanelWidth={() => centerRef.current?.clientWidth ?? 600}
+          getMaxPanelWidth={getMaxPanelWidth}
           onPanelWidthChange={handlePanelWidthChange}
         />
       </div>

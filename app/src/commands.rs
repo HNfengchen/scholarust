@@ -181,6 +181,7 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<Settings, String
 
 #[tauri::command]
 pub async fn set_settings(state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+    let settings = settings.sanitized();
     settings
         .save(&state.data_dir.join("settings.json"))
         .map_err(err)?;

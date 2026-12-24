@@ -94,4 +94,19 @@ describe("reading content", () => {
     expect(color(lines[2].firstElementChild)).not.toBe(color(lines[1].firstElementChild));
     expect(host.querySelector(".syntax-legend")).toBeNull();
   });
+
+  it("auto-enables translations when translating a block while translations are hidden", async () => {
+    const onShowTranslationChange = vi.fn();
+    props.showTranslation = false;
+    props.onShowTranslationChange = onShowTranslationChange;
+    props.structure!.blocks = [
+      { id: 1, kind: "paragraph", text: "Hello", page: null, level: 0 },
+    ];
+    await render();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(".block-translate-btn")!.click();
+    });
+    expect(onShowTranslationChange).toHaveBeenCalledWith(true);
+    expect(props.onTranslateBlock).toHaveBeenCalledTimes(1);
+  });
 });

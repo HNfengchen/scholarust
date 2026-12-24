@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { modelStatus, ocrModelInfo, ocrStatus, startModel, stopModel } from "../api";
+import {
+  modelStatus,
+  ocrModelInfo,
+  ocrStatus,
+  startModel,
+  startOcr,
+  stopModel,
+  stopOcr,
+} from "../api";
 import type { ModelStatus, OcrModelInfo } from "../types";
 
 export interface ModelStatusState {
@@ -80,19 +88,25 @@ export function modelStateText(status: ModelStatus | null, busy: "start" | "stop
 export interface OcrModelState {
   info: OcrModelInfo | null;
   status: ModelStatus | null;
+  busy: "start" | "stop" | null;
   refresh: () => Promise<void>;
+  start: () => Promise<void>;
+  stop: () => Promise<void>;
 }
 
 /** Auto-scanned OCR model pair under `models/ocr` plus its server state. */
-export function useOcrModel(): OcrModelState {
+export function useOcrModel(onError?: (message: string) => void): OcrModelState {
   const [info, setInfo] = useState<OcrModelInfo | null>(null);
   const [status, setStatus] = useState<ModelStatus | null>(null);
+  const [busy, setBusy] = useState<"start" | "stop" | null>(null);
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
 
   const refresh = useCallback(async () => {
     try {
-      const scanned = await ocrModelInfo();
+      const [scanned, nextStatus] = await Promise.all([ocrModelInfo(), ocrStatus()]);
       setInfo(scanned);
-      setStatus(await ocrStatus());
+      setStatus(nextStatus);
     } catch {
       /* keep the previous scan */
     }
@@ -104,5 +118,28 @@ export function useOcrModel(): OcrModelState {
     return () => window.clearInterval(timer);
   }, [refresh]);
 
-  return { info, status, refresh };
+  const start = useCallback(async () => {
+    setBusy("start");
+    try {
+      setStatus(await startOcr());
+    } catch (err) {
+      onErrorRef.current?.(`OCR 服务启动失败：${String(err)}`);
+    } finally {
+      setBusy(null);
+    }
+  }, []);
+
+  const stop = useCallback(async () => {
+    setBusy("stop");
+    try {
+      await stopOcr();
+      setStatus(await ocrStatus());
+    } catch (err) {
+      onErrorRef.current?.(`OCR 服务停止失败：${String(err)}`);
+    } finally {
+      setBusy(null);
+    }
+  }, []);
+
+  return { info, status, busy, refresh, start, stop };
 }

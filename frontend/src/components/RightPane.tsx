@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { getPanels } from "../panels/registry";
 import type { PanelContext } from "../panels/registry";
@@ -31,12 +31,20 @@ export default function RightPane({
   );
   const active = panels.find((panel) => panel.id === activePanelId) ?? null;
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupRef.current?.();
+    };
+  }, []);
 
   const handleDragStart = (event: ReactMouseEvent) => {
     event.preventDefault();
     dragRef.current = { startX: event.clientX, startWidth: panelWidth };
     const cleanup = () => {
       dragRef.current = null;
+      cleanupRef.current = null;
       window.removeEventListener("mousemove", handleMove);
       window.removeEventListener("mouseup", handleUp);
       document.body.style.cursor = "";
@@ -46,14 +54,16 @@ export default function RightPane({
       const drag = dragRef.current;
       if (!drag) return;
       const next = drag.startWidth + (drag.startX - ev.clientX);
-      if (next < MIN_PANEL_WIDTH) {
+      if (next < MIN_PANEL_WIDTH - 24) {
         cleanup();
         onClosePanel();
         return;
       }
-      onPanelWidthChange(Math.min(next, getMaxPanelWidth()));
+      const maxWidth = Math.max(MIN_PANEL_WIDTH, getMaxPanelWidth());
+      onPanelWidthChange(Math.min(Math.max(next, MIN_PANEL_WIDTH), maxWidth));
     };
     const handleUp = () => cleanup();
+    cleanupRef.current = cleanup;
     window.addEventListener("mousemove", handleMove);
     window.addEventListener("mouseup", handleUp);
     document.body.style.cursor = "col-resize";
@@ -61,7 +71,7 @@ export default function RightPane({
   };
 
   return (
-    <aside className="right-pane">
+    <aside className="right-pane" aria-label="右侧工具栏">
       {active && (
         <div
           className="pane-resize-handle"
@@ -69,12 +79,15 @@ export default function RightPane({
           onMouseDown={handleDragStart}
         />
       )}
-      <div className="activity-bar">
+      <div className="activity-bar" role="toolbar" aria-label="面板切换">
         {panels.map((panel) => (
           <button
             key={panel.id}
+            type="button"
             className={`activity-btn${panel.id === activePanelId ? " active" : ""}`}
             title={panel.title}
+            aria-label={panel.title}
+            aria-pressed={panel.id === activePanelId}
             onClick={() => onSelectPanel(panel.id)}
           >
             <span
@@ -88,7 +101,13 @@ export default function RightPane({
         <div className="panel-area" style={{ width: panelWidth }}>
           <div className="panel-header">
             <span>{active.title}</span>
-            <button className="icon-btn" onClick={onClosePanel} title="收起面板">
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onClosePanel}
+              title="收起面板"
+              aria-label="收起面板"
+            >
               ×
             </button>
           </div>

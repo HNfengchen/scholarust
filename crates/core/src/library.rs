@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,11 +62,26 @@ impl Library {
     }
 
     pub fn create_collection(&mut self, name: &str, parent_id: Option<String>) -> Collection {
-        let mut hasher = DefaultHasher::new();
-        name.hash(&mut hasher);
-        self.collections.len().hash(&mut hasher);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let mut attempt = 0u64;
+        let id = loop {
+            let mut hasher = DefaultHasher::new();
+            name.hash(&mut hasher);
+            parent_id.hash(&mut hasher);
+            self.collections.len().hash(&mut hasher);
+            nanos.hash(&mut hasher);
+            attempt.hash(&mut hasher);
+            let candidate = format!("c{:016x}", hasher.finish());
+            if !self.collections.iter().any(|c| c.id == candidate) {
+                break candidate;
+            }
+            attempt += 1;
+        };
         let collection = Collection {
-            id: format!("c{:016x}", hasher.finish()),
+            id,
             name: name.to_string(),
             parent_id,
         };
@@ -171,5 +187,16 @@ mod tests {
         assert_eq!(updated.tags, vec!["ml"]);
         assert!(updated.collection_ids.is_empty());
         assert!(lib.update_document_meta("nope", None, None).is_err());
+    }
+
+    #[test]
+    fn collection_ids_stay_unique_after_delete_and_recreate() {
+        let mut lib = Library::default();
+        let a = lib.create_collection("Same", None);
+        let b = lib.create_collection("Same", None);
+        assert_ne!(a.id, b.id);
+        lib.delete_collection(&a.id);
+        let c = lib.create_collection("Same", None);
+        assert_ne!(c.id, b.id);
     }
 }

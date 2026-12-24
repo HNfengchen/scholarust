@@ -10,6 +10,7 @@ export interface BlockItem {
 }
 
 const BLOCK_SELECTOR = "p,h1,h2,h3,h4,h5,h6,li,blockquote";
+const RAW_BLOCK_SELECTOR = ".raw-line,.parsed-line,.raw-text";
 
 function iframeDocuments(host: HTMLElement): Document[] {
   const docs: Document[] = [];
@@ -44,7 +45,10 @@ export function collectBlocks(host: HTMLElement | null): BlockItem[] {
   const roots: ParentNode[] = [host, ...iframeDocuments(host)];
   const items: BlockItem[] = [];
   for (const root of roots) {
-    const matched = Array.from(root.querySelectorAll<HTMLElement>(BLOCK_SELECTOR));
+    let matched = Array.from(root.querySelectorAll<HTMLElement>(BLOCK_SELECTOR));
+    if (matched.length === 0) {
+      matched = Array.from(root.querySelectorAll<HTMLElement>(RAW_BLOCK_SELECTOR));
+    }
     const topLevel = matched.filter(
       (element) => !matched.some((other) => other !== element && other.contains(element)),
     );

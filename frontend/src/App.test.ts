@@ -50,6 +50,8 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("./api", () => ({
   getLibrary: vi.fn(), listServices: vi.fn(), getSettings: vi.fn(), listPlugins: vi.fn(),
   getContent: vi.fn(), translateText: vi.fn(), removeDocument: vi.fn(), openDocument: vi.fn(),
+  setSettings: vi.fn(async () => {}),
+  deleteCollection: vi.fn(async () => {}),
   setPluginDocument: vi.fn(async () => {}),
 }));
 
@@ -313,5 +315,48 @@ describe("document drag and drop", () => {
     });
     expect(host.querySelector(".file-drop-overlay")).toBeNull();
     expect(api.openDocument).not.toHaveBeenCalled();
+  });
+});
+
+describe("sidebar floating, shortcuts and collection reparenting", () => {
+  it("toggles floating sidebar setting and supports Ctrl+B shortcut", async () => {
+    expect(sidebar.floating).toBe(false);
+    expect(sidebar.open).toBe(true);
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true }));
+    });
+    expect(sidebar.open).toBe(false);
+
+    await act(async () => {
+      sidebar.onToggleFloating?.();
+      await Promise.resolve();
+    });
+    expect(api.setSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ sidebarFloating: true }),
+    );
+    expect(sidebar.floating).toBe(true);
+  });
+
+  it("reparents child collections in UI state when deleting a parent collection", async () => {
+    vi.mocked(api.getLibrary).mockResolvedValue({
+      documents: [a],
+      collections: [
+        { id: "c1", name: "Parent", parentId: null },
+        { id: "c2", name: "Child", parentId: "c1" },
+      ],
+    });
+    await act(async () => {
+      root.unmount();
+      root = createRoot(host);
+      root.render(createElement(StrictMode, null, createElement(App)));
+    });
+    expect(sidebar.collections).toHaveLength(2);
+    await act(async () => {
+      sidebar.onDeleteCollection("c1");
+      await Promise.resolve();
+    });
+    expect(api.deleteCollection).toHaveBeenCalledWith("c1");
+    expect(sidebar.collections).toEqual([{ id: "c2", name: "Child", parentId: null }]);
   });
 });

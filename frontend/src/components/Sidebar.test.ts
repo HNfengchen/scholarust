@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Sidebar, { clampPopoverPosition } from "./Sidebar";
+import { ConfirmProvider } from "./ConfirmProvider";
 import type { DocumentInfo, PluginFormatFilter } from "../types";
 
 const imageDoc: DocumentInfo = {
@@ -171,5 +172,130 @@ describe("popover placement", () => {
         { width: 1024, height: 900 },
       ),
     ).toEqual({ left: 1024 - 168 - 8, top: 122 });
+  });
+});
+
+describe("floating sidebar and library filter", () => {
+  it("shows left-edge trigger when floating and closed, and auto-closes on document select", async () => {
+    const onOpenChange = vi.fn();
+    const onSelect = vi.fn();
+    await act(async () => {
+      root.render(
+        createElement(Sidebar, {
+          documents: [imageDoc, markdownDoc],
+          collections: [],
+          pluginFormats: imageFormats,
+          activeId: null,
+          recentIds: [],
+          opening: false,
+          floating: true,
+          open: false,
+          autoCloseOnSelect: true,
+          onOpenChange,
+          onOpenFiles: vi.fn(),
+          onSelect,
+          onRemove: vi.fn(),
+          onRemoveMany,
+          onCreateCollection: vi.fn(),
+          onRenameCollection: vi.fn(),
+          onDeleteCollection: vi.fn(),
+          onUpdateDocMeta: vi.fn(),
+        }),
+      );
+    });
+    const edgeTab = host.querySelector<HTMLButtonElement>(".sidebar-edge-tab");
+    expect(edgeTab).not.toBeNull();
+    await act(async () => edgeTab!.click());
+    expect(onOpenChange).toHaveBeenCalledWith(true);
+
+    onOpenChange.mockReset();
+    await act(async () => {
+      root.render(
+        createElement(Sidebar, {
+          documents: [imageDoc, markdownDoc],
+          collections: [],
+          pluginFormats: imageFormats,
+          activeId: null,
+          recentIds: [],
+          opening: false,
+          floating: true,
+          open: true,
+          autoCloseOnSelect: true,
+          onOpenChange,
+          onOpenFiles: vi.fn(),
+          onSelect,
+          onRemove: vi.fn(),
+          onRemoveMany,
+          onCreateCollection: vi.fn(),
+          onRenameCollection: vi.fn(),
+          onDeleteCollection: vi.fn(),
+          onUpdateDocMeta: vi.fn(),
+        }),
+      );
+    });
+    const firstDoc = host.querySelector<HTMLElement>(".doc-item")!;
+    await act(async () => firstDoc.click());
+    expect(onSelect).toHaveBeenCalledWith(imageDoc);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("filters documents by title and creates collections with the in-app prompt dialog", async () => {
+    const onCreateCollection = vi.fn();
+    await act(async () => {
+      root.render(
+        createElement(
+          ConfirmProvider,
+          null,
+          createElement(Sidebar, {
+            documents: [imageDoc, markdownDoc],
+            collections: [],
+            pluginFormats: imageFormats,
+            activeId: null,
+            recentIds: [],
+            opening: false,
+            onOpenFiles: vi.fn(),
+            onSelect: vi.fn(),
+            onRemove: vi.fn(),
+            onRemoveMany,
+            onCreateCollection,
+            onRenameCollection: vi.fn(),
+            onDeleteCollection: vi.fn(),
+            onUpdateDocMeta: vi.fn(),
+          }),
+        ),
+      );
+    });
+
+    const filter = host.querySelector<HTMLInputElement>(".sidebar-filter-input")!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(filter, "文稿");
+      filter.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelectorAll(".doc-item")).toHaveLength(1);
+    expect(host.textContent).toContain("文稿");
+    expect(host.textContent).not.toContain("示意图");
+
+    const addBtn = host.querySelector<HTMLButtonElement>(".tree-add-btn")!;
+    await act(async () => addBtn.click());
+    const promptInput = host.querySelector<HTMLInputElement>(".prompt-input")!;
+    expect(promptInput).not.toBeNull();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(promptInput, "精读论文");
+      promptInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      host.querySelector<HTMLFormElement>(".prompt-card")!.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(onCreateCollection).toHaveBeenCalledWith("精读论文", null);
   });
 });

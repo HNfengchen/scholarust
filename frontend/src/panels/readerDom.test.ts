@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearHighlights, highlightMatches, scrollToBlock } from "./readerDom";
+import { clearHighlights, collectBlocks, highlightMatches, scrollToBlock } from "./readerDom";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -91,5 +91,14 @@ describe("scrollToBlock", () => {
     expect(() => scrollToBlock(host, 9)).not.toThrow();
     expect(() => scrollToBlock(null, 9)).not.toThrow();
     expect(host.querySelector(".search-flash")).toBeNull();
+  });
+});
+
+describe("collectBlocks", () => {
+  it("falls back to raw Markdown and structured plugin lines when no HTML blocks exist", () => {
+    document.body.innerHTML =
+      '<div id="host"><pre class="raw-markdown"><span class="raw-line"># Heading</span><span class="raw-line">Body line</span></pre></div>';
+    const host = document.querySelector<HTMLElement>("#host")!;
+    expect(collectBlocks(host).map((b) => b.text)).toEqual(["# Heading", "Body line"]);
   });
 });

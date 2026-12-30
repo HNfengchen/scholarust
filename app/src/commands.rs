@@ -1,3 +1,4 @@
+use crate::cross_translate::{CrossTranslateConfig, PopupPayload};
 use crate::state::{AppState, Settings};
 use scholarust_core::{markdown, DocumentInfo, DocumentKind};
 use scholarust_plugin_host::{
@@ -9,7 +10,8 @@ use scholarust_translate::{ServiceInfo, TranslateResult};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
-use tauri::{AppHandle, Manager, State};
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
@@ -180,13 +182,29 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<Settings, String
 }
 
 #[tauri::command]
-pub async fn set_settings(state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+pub async fn set_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: Settings,
+) -> Result<(), String> {
     let settings = settings.sanitized();
     settings
         .save(&state.data_dir.join("settings.json"))
         .map_err(err)?;
+    state
+        .minimize_to_tray
+        .store(settings.close_behavior == "tray", Ordering::Relaxed);
+    if let Ok(guard) = state.tray_cross_app_item.lock() {
+        if let Some(item) = guard.as_ref() {
+            let _ = item.set_checked(settings.cross_app_translate_enabled);
+        }
+    }
+    state
+        .cross_translate
+        .reconfigure(CrossTranslateConfig::from_settings(&settings));
     *state.openai_config.write().await = settings.to_openai_config();
-    *state.settings.write().await = settings;
+    *state.settings.write().await = settings.clone();
+    let _ = app.emit("settings-changed", &settings);
     Ok(())
 }
 
@@ -890,6 +908,72 @@ pub async fn read_document_image(
     ))
 }
 
+#[tauri::command]
+pub fn take_pending_files(state: State<'_, AppState>) -> Vec<String> {
+    state
+        .pending_open_files
+        .lock()
+        .map(|mut queue| std::mem::take(&mut *queue))
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn get_popup_payload(state: State<'_, AppState>) -> PopupPayload {
+    state.cross_translate.payload_snapshot()
+}
+
+#[tauri::command]
+pub async fn expand_translate_popup(state: State<'_, AppState>) -> Result<(), String> {
+    state.cross_translate.expand_to_card();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn hide_translate_popup(state: State<'_, AppState>) -> Result<(), String> {
+    state.cross_translate.hide_popup();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_popup_pinned(state: State<'_, AppState>, pinned: bool) -> Result<bool, String> {
+    Ok(state.cross_translate.set_pinned(pinned))
+}
+
+#[tauri::command]
+pub async fn set_popup_icon_hovered(
+    state: State<'_, AppState>,
+    hovered: bool,
+) -> Result<(), String> {
+    state.cross_translate.set_icon_hovered(hovered);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn popup_start_dragging(window: WebviewWindow) -> Result<(), String> {
+    window.start_dragging().map_err(err)
+}
+
+#[tauri::command]
+pub async fn open_main_from_popup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    text: Option<String>,
+    panel_id: Option<String>,
+) -> Result<(), String> {
+    state.cross_translate.hide_popup();
+    crate::tray::show_main_window(&app);
+    if let Some(panel) = panel_id {
+        let _ = app.emit_to("main", "open-panel", panel);
+    }
+    if let Some(raw) = text {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let _ = app.emit_to("main", "translate-external-text", trimmed.to_string());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::resolve_document_image_path;
@@ -984,6 +1068,14 @@ mod tests {
             plugin_docs: empty_doc_context(),
             data_dir: tmp.clone(),
             model: Arc::new(crate::model::ModelManager::new(tmp.join("models"))),
+            pending_open_files: std::sync::Mutex::new(Vec::new()),
+            minimize_to_tray: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            main_in_tray: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            quitting: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            tray_cross_app_item: std::sync::Mutex::new(None),
+            cross_translate: crate::cross_translate::CrossTranslateController::new(Arc::new(
+                std::sync::atomic::AtomicBool::new(false),
+            )),
         };
         let panel = state.plugin_panels.lock().await[0].clone();
         let form = panel.translate_form("text-translate", "translate").unwrap();

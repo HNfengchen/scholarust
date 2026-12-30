@@ -14,6 +14,7 @@ import type {
   PluginPanelActionResponse,
   PluginPanelSection,
   PluginPreview,
+  PopupPayload,
   ServiceInfo,
   Settings,
   TranslationResult,
@@ -232,4 +233,39 @@ export interface ParsedDocumentPayload {
 /** Parse a custom format through the enabled parser plugin that claimed it. */
 export function parseDocument(id: string): Promise<ParsedDocumentPayload> {
   return invoke<ParsedDocumentPayload>("parse_document", { id });
+}
+
+export function takePendingFiles(): Promise<string[]> {
+  return invoke<string[]>("take_pending_files");
+}
+
+export function getPopupPayload(): Promise<PopupPayload> {
+  return invoke<PopupPayload>("get_popup_payload");
+}
+
+export function expandTranslatePopup(): Promise<void> {
+  return invoke<void>("expand_translate_popup");
+}
+
+export function hideTranslatePopup(): Promise<void> {
+  return invoke<void>("hide_translate_popup");
+}
+
+export function setPopupPinned(pinned: boolean): Promise<boolean> {
+  return invoke<boolean>("set_popup_pinned", { pinned });
+}
+
+export function setPopupIconHovered(hovered: boolean): Promise<void> {
+  return invoke<void>("set_popup_icon_hovered", { hovered });
+}
+
+export function popupStartDragging(): Promise<void> {
+  return invoke<void>("popup_start_dragging");
+}
+
+export function openMainFromPopup(text?: string, panelId?: string): Promise<void> {
+  return invoke<void>("open_main_from_popup", {
+    text: text ?? null,
+    panelId: panelId ?? null,
+  });
 }

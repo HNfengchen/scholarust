@@ -63,6 +63,19 @@ export type ThemeMode = "system" | "light" | "dark" | "sepia";
 export type DefaultViewMode = "original" | "reading";
 export type ReadingWidthPreset = "narrow" | "standard" | "wide" | "full";
 export type ReadingFontFamily = "sans" | "serif";
+export type CloseBehavior = "exit" | "tray";
+export type CrossAppTranslateMode = "icon" | "auto" | "shortcut";
+export type CrossAppShortcut = "Alt+Q" | "Alt+T" | "Ctrl+Alt+T" | "Ctrl+Shift+Y" | "none";
+
+export type PopupPhase = "icon" | "card";
+
+export interface PopupPayload {
+  seq: number;
+  phase: PopupPhase;
+  text: string;
+  pinned: boolean;
+  emptyNotice?: string | null;
+}
 
 export interface Settings {
   targetLang: string;
@@ -83,6 +96,11 @@ export interface Settings {
   autoTranslateSelection?: boolean;
   autoOpenTranslatePanel?: boolean;
   batchConcurrency?: number;
+  closeBehavior?: CloseBehavior;
+  crossAppTranslateEnabled?: boolean;
+  crossAppTranslateMode?: CrossAppTranslateMode;
+  crossAppTranslateOnlyInTray?: boolean;
+  crossAppShortcut?: CrossAppShortcut;
 }
 
 export interface ResolvedUiSettings {
@@ -99,6 +117,11 @@ export interface ResolvedUiSettings {
   autoTranslateSelection: boolean;
   autoOpenTranslatePanel: boolean;
   batchConcurrency: number;
+  closeBehavior: CloseBehavior;
+  crossAppTranslateEnabled: boolean;
+  crossAppTranslateMode: CrossAppTranslateMode;
+  crossAppTranslateOnlyInTray: boolean;
+  crossAppShortcut: CrossAppShortcut;
 }
 
 export const DEFAULT_UI_SETTINGS: ResolvedUiSettings = {
@@ -115,6 +138,11 @@ export const DEFAULT_UI_SETTINGS: ResolvedUiSettings = {
   autoTranslateSelection: true,
   autoOpenTranslatePanel: true,
   batchConcurrency: 3,
+  closeBehavior: "exit",
+  crossAppTranslateEnabled: false,
+  crossAppTranslateMode: "icon",
+  crossAppTranslateOnlyInTray: false,
+  crossAppShortcut: "Alt+Q",
 };
 
 export function resolveUiSettings(settings: Settings | null): ResolvedUiSettings {
@@ -152,6 +180,22 @@ export function resolveUiSettings(settings: Settings | null): ResolvedUiSettings
     typeof settings?.batchConcurrency === "number" && Number.isFinite(settings.batchConcurrency)
       ? Math.min(6, Math.max(1, Math.round(settings.batchConcurrency)))
       : DEFAULT_UI_SETTINGS.batchConcurrency;
+  const closeBehavior: CloseBehavior =
+    settings?.closeBehavior === "tray" ? "tray" : DEFAULT_UI_SETTINGS.closeBehavior;
+  const crossAppTranslateMode: CrossAppTranslateMode =
+    settings?.crossAppTranslateMode === "auto" ||
+    settings?.crossAppTranslateMode === "shortcut" ||
+    settings?.crossAppTranslateMode === "icon"
+      ? settings.crossAppTranslateMode
+      : DEFAULT_UI_SETTINGS.crossAppTranslateMode;
+  const crossAppShortcut: CrossAppShortcut =
+    settings?.crossAppShortcut === "Alt+Q" ||
+    settings?.crossAppShortcut === "Alt+T" ||
+    settings?.crossAppShortcut === "Ctrl+Alt+T" ||
+    settings?.crossAppShortcut === "Ctrl+Shift+Y" ||
+    settings?.crossAppShortcut === "none"
+      ? settings.crossAppShortcut
+      : DEFAULT_UI_SETTINGS.crossAppShortcut;
 
   return {
     theme,
@@ -170,6 +214,13 @@ export function resolveUiSettings(settings: Settings | null): ResolvedUiSettings
     autoOpenTranslatePanel:
       settings?.autoOpenTranslatePanel ?? DEFAULT_UI_SETTINGS.autoOpenTranslatePanel,
     batchConcurrency,
+    closeBehavior,
+    crossAppTranslateEnabled:
+      settings?.crossAppTranslateEnabled ?? DEFAULT_UI_SETTINGS.crossAppTranslateEnabled,
+    crossAppTranslateMode,
+    crossAppTranslateOnlyInTray:
+      settings?.crossAppTranslateOnlyInTray ?? DEFAULT_UI_SETTINGS.crossAppTranslateOnlyInTray,
+    crossAppShortcut,
   };
 }
 

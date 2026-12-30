@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "default capability for the main window",
-  "windows": ["main"],
+  "windows": ["main", "translate-popup"],
   "permissions": ["core:default", "dialog:default"]
 }

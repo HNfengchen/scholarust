@@ -9,12 +9,34 @@ import {
   serviceHint,
 } from "../types";
 import type {
+  CloseBehavior,
+  CrossAppShortcut,
+  CrossAppTranslateMode,
   DefaultViewMode,
   ReadingFontFamily,
   ReadingWidthPreset,
   Settings,
   ThemeMode,
 } from "../types";
+
+const CLOSE_BEHAVIOR_OPTIONS: { value: CloseBehavior; label: string }[] = [
+  { value: "exit", label: "直接退出" },
+  { value: "tray", label: "最小化到托盘" },
+];
+
+const CROSS_APP_MODE_OPTIONS: { value: CrossAppTranslateMode; label: string }[] = [
+  { value: "icon", label: "悬浮译标" },
+  { value: "auto", label: "自动显示" },
+  { value: "shortcut", label: "仅快捷键" },
+];
+
+const CROSS_APP_SHORTCUT_OPTIONS: { value: CrossAppShortcut; label: string }[] = [
+  { value: "Alt+Q", label: "Alt + Q（默认）" },
+  { value: "Alt+T", label: "Alt + T" },
+  { value: "Ctrl+Alt+T", label: "Ctrl + Alt + T" },
+  { value: "Ctrl+Shift+Y", label: "Ctrl + Shift + Y" },
+  { value: "none", label: "关闭快捷键" },
+];
 
 const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
   { value: "system", label: "跟随系统" },
@@ -203,6 +225,30 @@ export default function SettingsPanel({
             aria-label="侧边栏宽度"
             onChange={(event) => onUpdateSettings({ sidebarWidth: Number(event.target.value) })}
           />
+        </div>
+
+        <div className="setting-block">
+          <div className="setting-label">点击关闭按钮时</div>
+          <div className="segmented-control" role="radiogroup" aria-label="点击关闭按钮时">
+            {CLOSE_BEHAVIOR_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={ui.closeBehavior === option.value}
+                className={ui.closeBehavior === option.value ? "active" : ""}
+                disabled={disabled}
+                onClick={() => onUpdateSettings({ closeBehavior: option.value })}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <div className="setting-row-hint">
+            {ui.closeBehavior === "tray"
+              ? "主窗口会隐藏到系统托盘，点击托盘图标恢复，右键托盘可翻译剪贴板或退出"
+              : "关闭主窗口时直接退出程序并停止后台模型服务"}
+          </div>
         </div>
       </section>
 
@@ -468,6 +514,83 @@ export default function SettingsPanel({
       </section>
 
       <section className="panel-section">
+        <h3>跨软件划词翻译</h3>
+
+        <SettingSwitch
+          label="启用跨软件划词翻译"
+          hint="在浏览器、Word、编辑器等其他软件中选中文字后快速弹窗翻译（也可在托盘菜单随时开关）"
+          checked={ui.crossAppTranslateEnabled}
+          disabled={disabled}
+          onChange={(crossAppTranslateEnabled) =>
+            onUpdateSettings({ crossAppTranslateEnabled })
+          }
+        />
+
+        {ui.crossAppTranslateEnabled && (
+          <>
+            <div className="setting-block">
+              <div className="setting-label">触发方式</div>
+              <div className="segmented-control" role="radiogroup" aria-label="触发方式">
+                {CROSS_APP_MODE_OPTIONS.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={ui.crossAppTranslateMode === option.value}
+                    className={ui.crossAppTranslateMode === option.value ? "active" : ""}
+                    disabled={disabled}
+                    onClick={() => onUpdateSettings({ crossAppTranslateMode: option.value })}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+              <div className="setting-row-hint">
+                {ui.crossAppTranslateMode === "icon"
+                  ? "选中文字后在光标旁浮现「译」按钮，点击后展开翻译卡片"
+                  : ui.crossAppTranslateMode === "auto"
+                    ? "拖选或双击文字后自动弹出翻译卡片，不抢占当前软件焦点"
+                    : "不监听鼠标划词，仅在按下全局快捷键或使用托盘菜单时翻译"}
+              </div>
+            </div>
+
+            <label>
+              全局翻译快捷键
+              <select
+                value={ui.crossAppShortcut}
+                onChange={(event) =>
+                  onUpdateSettings({
+                    crossAppShortcut: event.target.value as CrossAppShortcut,
+                  })
+                }
+                disabled={disabled}
+              >
+                {CROSS_APP_SHORTCUT_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <SettingSwitch
+              label="仅最小化到托盘时生效"
+              hint="开启后仅当主窗口隐藏到系统托盘时响应其他软件的划词与快捷键"
+              checked={ui.crossAppTranslateOnlyInTray}
+              disabled={disabled}
+              onChange={(crossAppTranslateOnlyInTray) =>
+                onUpdateSettings({ crossAppTranslateOnlyInTray })
+              }
+            />
+
+            <div className="service-hint">
+              说明：受 Windows 安全机制限制，无法直接向 Chrome/Word 等第三方软件的原生右键菜单注入菜单项；请使用悬浮「译」按钮、自动显示或全局快捷键完成等效操作。
+            </div>
+          </>
+        )}
+      </section>
+
+      <section className="panel-section">
         <h3>本地模型</h3>
         <div className="model-card">
           <span className={modelDotClass(model.status, model.busy)} />
@@ -586,6 +709,12 @@ export default function SettingsPanel({
             <span>缩放 / 调整字号</span>
             <kbd>Ctrl + 滚轮 / ± / 0</kbd>
           </div>
+          {ui.crossAppTranslateEnabled && ui.crossAppShortcut !== "none" && (
+            <div className="shortcut-item">
+              <span>跨软件划词翻译</span>
+              <kbd>{ui.crossAppShortcut}</kbd>
+            </div>
+          )}
         </div>
         <button
           type="button"

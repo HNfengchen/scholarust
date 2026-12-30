@@ -4,7 +4,7 @@ members = ["crates/core", "crates/translate", "crates/plugin-host", "app"]
 exclude = ["plugins/example-translate", "plugins/image-import", "plugins/text-translate", "plugins/structured-files", "frontend"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 

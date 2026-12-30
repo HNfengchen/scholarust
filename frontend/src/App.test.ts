@@ -21,9 +21,19 @@ let reading: ComponentProps<typeof ReadingView>;
 let dragHandler: ((event: { payload: DragDropEvent }) => void) | null;
 const extract = vi.fn<(docId: string) => Promise<DocumentStructure>>();
 const webview = vi.hoisted(() => ({ onDragDropEvent: vi.fn(), unlisten: vi.fn() }));
+const eventListeners = vi.hoisted(() => new Map<string, (event: { payload: unknown }) => void>());
 
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: webview.onDragDropEvent }),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
+    eventListeners.set(name, handler);
+    return () => {
+      if (eventListeners.get(name) === handler) eventListeners.delete(name);
+    };
+  }),
 }));
 
 vi.mock("./components/Sidebar", () => ({
@@ -53,6 +63,7 @@ vi.mock("./api", () => ({
   setSettings: vi.fn(async () => {}),
   deleteCollection: vi.fn(async () => {}),
   setPluginDocument: vi.fn(async () => {}),
+  takePendingFiles: vi.fn(async () => []),
 }));
 
 const doc = (id: string): DocumentInfo => ({
@@ -85,12 +96,14 @@ async function select(doc: DocumentInfo) {
 beforeEach(async () => {
   vi.clearAllMocks();
   dragHandler = null;
+  eventListeners.clear();
   webview.onDragDropEvent.mockImplementation(async (handler) => {
     dragHandler = handler;
     return webview.unlisten;
   });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   window.localStorage.clear();
+  vi.mocked(api.takePendingFiles).mockResolvedValue([]);
   vi.mocked(api.getLibrary).mockResolvedValue({ documents: [a, b], collections: [] });
   vi.mocked(api.listServices).mockResolvedValue([]);
   vi.mocked(api.listPlugins).mockResolvedValue([]);
@@ -358,5 +371,35 @@ describe("sidebar floating, shortcuts and collection reparenting", () => {
     });
     expect(api.deleteCollection).toHaveBeenCalledWith("c1");
     expect(sidebar.collections).toEqual([{ id: "c2", name: "Child", parentId: null }]);
+  });
+
+  it("opens CLI pending files on startup and forwards warm open-files events", async () => {
+    const cliDoc = doc("cli");
+    const ipcDoc = doc("ipc");
+    vi.mocked(api.openDocument).mockImplementation(async (path) =>
+      path.includes("cli") ? cliDoc : ipcDoc,
+    );
+    vi.mocked(api.takePendingFiles)
+      .mockResolvedValueOnce(["C:/docs/cli.pdf"])
+      .mockResolvedValue([]);
+
+    await act(async () => {
+      root.unmount();
+      root = createRoot(host);
+      root.render(createElement(StrictMode, null, createElement(App)));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(api.openDocument).toHaveBeenCalledWith("C:/docs/cli.pdf");
+    expect(sidebar.activeId).toBe("cli");
+
+    vi.mocked(api.takePendingFiles).mockResolvedValueOnce(["C:/docs/ipc.epub"]);
+    await act(async () => {
+      eventListeners.get("open-files")?.({ payload: undefined });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(api.openDocument).toHaveBeenCalledWith("C:/docs/ipc.epub");
+    expect(sidebar.activeId).toBe("ipc");
   });
 });

@@ -225,4 +225,39 @@ describe("SettingsPanel", () => {
     });
     expect(api.startOcr).toHaveBeenCalledTimes(1);
   });
+
+  it("configures close behavior and cross-app selection translation options", async () => {
+    const onUpdateSettings = vi.fn();
+    await renderPanel(makeContext({ onUpdateSettings }));
+
+    const trayBtn = Array.from(host.querySelectorAll<HTMLButtonElement>(".segmented-control button")).find(
+      (b) => b.textContent === "最小化到托盘",
+    )!;
+    await act(async () => trayBtn.click());
+    expect(onUpdateSettings).toHaveBeenCalledWith({ closeBehavior: "tray" });
+
+    const crossSwitch = findSwitchByLabel("启用跨软件划词翻译");
+    expect(crossSwitch).not.toBeNull();
+    expect(findSwitchByLabel("仅最小化到托盘时生效")).toBeNull();
+    await act(async () => crossSwitch!.click());
+    expect(onUpdateSettings).toHaveBeenCalledWith({ crossAppTranslateEnabled: true });
+
+    await renderPanel(
+      makeContext({
+        settings: { ...baseSettings, crossAppTranslateEnabled: true },
+        onUpdateSettings,
+      }),
+    );
+
+    const autoBtn = Array.from(host.querySelectorAll<HTMLButtonElement>(".segmented-control button")).find(
+      (b) => b.textContent === "自动显示",
+    )!;
+    await act(async () => autoBtn.click());
+    expect(onUpdateSettings).toHaveBeenCalledWith({ crossAppTranslateMode: "auto" });
+
+    const onlyTray = findSwitchByLabel("仅最小化到托盘时生效");
+    expect(onlyTray).not.toBeNull();
+    await act(async () => onlyTray!.click());
+    expect(onUpdateSettings).toHaveBeenCalledWith({ crossAppTranslateOnlyInTray: true });
+  });
 });

@@ -7,6 +7,7 @@ import type {
 import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { DragDropEvent } from "@tauri-apps/api/webview";
+import { listen } from "@tauri-apps/api/event";
 import type { Event as TauriEvent, UnlistenFn } from "@tauri-apps/api/event";
 import Sidebar from "./components/Sidebar";
 import { ConfirmProvider, useConfirm } from "./components/ConfirmProvider";
@@ -141,6 +142,8 @@ function AppShell() {
   const readingAbortRef = useRef<AbortController | null>(null);
   const pendingBlockRef = useRef<number | null>(null);
   const openingRef = useRef(false);
+  const pendingTakenRef = useRef(false);
+  const pendingPathsQueueRef = useRef<string[]>([]);
   const prevFloatingRef = useRef<boolean | null>(null);
   const autoReadingForDocRef = useRef<string | null>(null);
   const errorTimerRef = useRef<number | null>(null);
@@ -354,24 +357,29 @@ function AppShell() {
 
   const openPaths = useCallback(
     async (paths: string[]) => {
-      if (paths.length === 0 || openingRef.current) return;
+      if (paths.length === 0) return;
+      pendingPathsQueueRef.current.push(...paths);
+      if (openingRef.current) return;
       openingRef.current = true;
       setOpening(true);
       try {
-        let last: DocumentInfo | null = null;
-        for (const path of paths) {
-          try {
-            const doc = await api.openDocument(path);
-            last = doc;
-            setDocuments((prev) =>
-              prev.some((existing) => existing.id === doc.id) ? prev : [...prev, doc],
-            );
-            markRecent(doc.id);
-          } catch (err) {
-            showError(`打开文件失败：${String(err)}`);
+        while (pendingPathsQueueRef.current.length > 0) {
+          const batch = pendingPathsQueueRef.current.splice(0);
+          let last: DocumentInfo | null = null;
+          for (const path of batch) {
+            try {
+              const doc = await api.openDocument(path);
+              last = doc;
+              setDocuments((prev) =>
+                prev.some((existing) => existing.id === doc.id) ? prev : [...prev, doc],
+              );
+              markRecent(doc.id);
+            } catch (err) {
+              showError(`打开文件失败：${String(err)}`);
+            }
           }
+          if (last) setActiveDoc(last);
         }
-        if (last) setActiveDoc(last);
       } finally {
         openingRef.current = false;
         setOpening(false);
@@ -379,6 +387,19 @@ function AppShell() {
     },
     [markRecent, showError],
   );
+
+  useEffect(() => {
+    if (pendingTakenRef.current) return;
+    pendingTakenRef.current = true;
+    api
+      .takePendingFiles()
+      .then((paths) => {
+        if (Array.isArray(paths) && paths.length > 0) {
+          void openPaths(paths);
+        }
+      })
+      .catch(() => {});
+  }, [openPaths]);
 
   const handleOpenFiles = useCallback(async () => {
     let picked: string | string[] | null;
@@ -1047,6 +1068,60 @@ function AppShell() {
     if (activePanelId === "ocr") setMode("original");
     setActivePanelId(null);
   }, [activePanelId]);
+
+  useEffect(() => {
+    let disposed = false;
+    const unlisteners: UnlistenFn[] = [];
+    const register = (promise: Promise<UnlistenFn>) => {
+      promise
+        .then((fn) => {
+          if (disposed) fn();
+          else unlisteners.push(fn);
+        })
+        .catch(() => {});
+    };
+
+    register(
+      listen("open-files", () => {
+        api
+          .takePendingFiles()
+          .then((paths) => {
+            if (Array.isArray(paths) && paths.length > 0) {
+              void openPaths(paths);
+            }
+          })
+          .catch(() => {});
+      }),
+    );
+
+    register(
+      listen<Settings>("settings-changed", (event) => {
+        if (event.payload) setSettings(event.payload);
+      }),
+    );
+
+    register(
+      listen<string>("translate-external-text", (event) => {
+        if (typeof event.payload === "string" && event.payload.trim()) {
+          void translateSelectionText(event.payload, true);
+        }
+      }),
+    );
+
+    register(
+      listen<string>("open-panel", (event) => {
+        if (typeof event.payload === "string" && event.payload) {
+          setMode((prev) => (prev === "ocr" && event.payload !== "ocr" ? "original" : prev));
+          setActivePanelId(event.payload);
+        }
+      }),
+    );
+
+    return () => {
+      disposed = true;
+      for (const fn of unlisteners) fn();
+    };
+  }, [openPaths, translateSelectionText]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

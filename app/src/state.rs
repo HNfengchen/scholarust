@@ -3,6 +3,7 @@ use scholarust_plugin_host::{DocContext, LoadedMiddleware, LoadedPanel, LoadedPa
 use scholarust_translate::{OpenAIConfig, ServiceRegistry};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 
@@ -27,6 +28,11 @@ pub struct Settings {
     pub auto_translate_selection: bool,
     pub auto_open_translate_panel: bool,
     pub batch_concurrency: u32,
+    pub close_behavior: String,
+    pub cross_app_translate_enabled: bool,
+    pub cross_app_translate_mode: String,
+    pub cross_app_translate_only_in_tray: bool,
+    pub cross_app_shortcut: String,
 }
 
 impl Default for Settings {
@@ -50,6 +56,11 @@ impl Default for Settings {
             auto_translate_selection: true,
             auto_open_translate_panel: true,
             batch_concurrency: 3,
+            close_behavior: "exit".into(),
+            cross_app_translate_enabled: false,
+            cross_app_translate_mode: "icon".into(),
+            cross_app_translate_only_in_tray: false,
+            cross_app_shortcut: "Alt+Q".into(),
         }
     }
 }
@@ -92,6 +103,21 @@ impl Settings {
             self.reading_font_family = "sans".into();
         }
         self.batch_concurrency = self.batch_concurrency.clamp(1, 6);
+        if !matches!(self.close_behavior.as_str(), "exit" | "tray") {
+            self.close_behavior = "exit".into();
+        }
+        if !matches!(
+            self.cross_app_translate_mode.as_str(),
+            "icon" | "auto" | "shortcut"
+        ) {
+            self.cross_app_translate_mode = "icon".into();
+        }
+        if !matches!(
+            self.cross_app_shortcut.as_str(),
+            "Alt+Q" | "Alt+T" | "Ctrl+Alt+T" | "Ctrl+Shift+Y" | "none"
+        ) {
+            self.cross_app_shortcut = "Alt+Q".into();
+        }
         self
     }
 
@@ -126,6 +152,18 @@ pub struct AppState {
     pub plugin_docs: DocContext,
     pub data_dir: PathBuf,
     pub model: Arc<crate::model::ModelManager>,
+    /// File paths received from Explorer "Open with" (cold start or secondary instance).
+    pub pending_open_files: std::sync::Mutex<Vec<String>>,
+    /// Lock-free mirror of `settings.close_behavior == "tray"` for window close handler.
+    pub minimize_to_tray: Arc<AtomicBool>,
+    /// Whether the main window is currently hidden in the system tray.
+    pub main_in_tray: Arc<AtomicBool>,
+    /// Set when the user explicitly chooses Quit from the tray menu.
+    pub quitting: Arc<AtomicBool>,
+    /// Tray menu checkbox mirrored with `settings.cross_app_translate_enabled`.
+    pub tray_cross_app_item: std::sync::Mutex<Option<tauri::menu::CheckMenuItem<tauri::Wry>>>,
+    /// Background cross-app selection translation engine.
+    pub cross_translate: Arc<crate::cross_translate::CrossTranslateController>,
 }
 
 #[cfg(test)]
@@ -154,6 +192,11 @@ mod tests {
         assert!(loaded.auto_translate_selection);
         assert!(loaded.auto_open_translate_panel);
         assert_eq!(loaded.batch_concurrency, 3);
+        assert_eq!(loaded.close_behavior, "exit");
+        assert!(!loaded.cross_app_translate_enabled);
+        assert_eq!(loaded.cross_app_translate_mode, "icon");
+        assert!(!loaded.cross_app_translate_only_in_tray);
+        assert_eq!(loaded.cross_app_shortcut, "Alt+Q");
     }
 
     #[test]
@@ -167,6 +210,9 @@ mod tests {
             reading_max_width: "huge".into(),
             reading_font_family: "comic".into(),
             batch_concurrency: 0,
+            close_behavior: "minimize".into(),
+            cross_app_translate_mode: "magic".into(),
+            cross_app_shortcut: "Win+Z".into(),
             ..Settings::default()
         };
         let clean = dirty.sanitized();
@@ -178,5 +224,8 @@ mod tests {
         assert_eq!(clean.reading_max_width, "standard");
         assert_eq!(clean.reading_font_family, "sans");
         assert_eq!(clean.batch_concurrency, 1);
+        assert_eq!(clean.close_behavior, "exit");
+        assert_eq!(clean.cross_app_translate_mode, "icon");
+        assert_eq!(clean.cross_app_shortcut, "Alt+Q");
     }
 }
